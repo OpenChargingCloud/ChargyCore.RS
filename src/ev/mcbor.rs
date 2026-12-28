@@ -10,7 +10,7 @@
 //! Which members are quantities follows from their name and their place.
 
 use metrological_cbor::{
-    decode as decode_cbor, from_json_with_policy, parse_json_pointer, to_json, to_json_pointer, CborValue, DecodeLimits, JsonPathSegment,
+    decode_with_options, from_json_with_policy, parse_json_pointer, to_json, to_json_pointer, CborValue, DecodeLimits, JsonPathSegment,
     Measurement, ReadingPolicy, UnitRegistry, METROLOGICAL_TAG,
 };
 use vanaheimr_cose::{CoseKey, CoseSign1, Sign1Options, Verification, VerifyOptions};
@@ -93,15 +93,15 @@ pub fn encode(value: &Value, signatures: JsonSignatures) -> Result<Vec<u8>> {
     let encoded = from_json_with_policy(
         &json::stringify(&value), ReadingPolicy::Predicate(&is_reading), &DecodeLimits::DEFAULT, &UnitRegistry::new())?;
     if signatures == JsonSignatures::Preserve && has_signatures(&value) && canonical(&value) != canonical(&decode(&encoded, false)?) {
-        return Err(Error::new("Metrological CBOR would change the text that is covered by the JSON signatures. Sign it with COSE instead."));
+        return Err(Error::new("Metrological CBOR would change the text covered by the JSON signatures. Sign it with COSE instead."));
     }
     Ok(encoded)
 }
 
-/// The JSON form of metrological CBOR. A `strict` one must not contain
-/// quantities as plain text or numbers.
+/// The JSON form of metrological CBOR. A `strict` one must be deterministic,
+/// and its quantities must not be plain texts or numbers.
 pub fn decode(data: &[u8], strict: bool) -> Result<Value> {
-    let cbor = decode_cbor(data)?;
+    let cbor = decode_with_options(data, &DecodeLimits::DEFAULT, strict)?;
     if strict {
         let mut issues = Vec::new();
         check_cbor(&cbor, &mut Vec::new(), &mut issues);

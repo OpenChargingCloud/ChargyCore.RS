@@ -13,7 +13,7 @@ use crate::crypto::{Curve, PublicKey, RawAlgorithm, Signature};
 use crate::error::{bail, Error, Result};
 use crate::json::{canonical, JsonExt, Object, ObjectBuilder, Value};
 use crate::live_link::decode_public_key;
-use crate::model::text_enum;
+use crate::model::{text_enum, SignatureMaterial};
 
 text_enum! {
     DocumentSignatureStatus {
@@ -47,6 +47,8 @@ pub struct DocumentSignatureResult {
     pub status: DocumentSignatureStatus,
     /// Technical detail, not translated.
     pub details: Option<String>,
+    /// Set when the signature was compared with a key, also when it is wrong.
+    pub(crate) material: Option<SignatureMaterial>,
 }
 
 impl DocumentSignatureResult {
@@ -278,10 +280,13 @@ pub fn verify_signature(document: &Value, entry: &Value, index: usize, keys: &[D
         excluded_properties: None,
         status: DocumentSignatureStatus::Malformed,
         details: None,
+        material: None,
     };
     match check_signature(document, entry, keys, generation, property, &mut result.excluded_properties) {
-        Ok(true) => result.status = DocumentSignatureStatus::ValidSignature,
-        Ok(false) => result.status = DocumentSignatureStatus::InvalidSignature,
+        Ok((valid, material)) => {
+            result.status = if valid { DocumentSignatureStatus::ValidSignature } else { DocumentSignatureStatus::InvalidSignature };
+            result.material = Some(material);
+        }
         Err((status, details)) => {
             result.status = status;
             result.details = Some(details);
@@ -291,7 +296,8 @@ pub fn verify_signature(document: &Value, entry: &Value, index: usize, keys: &[D
 }
 
 fn check_signature(document: &Value, entry: &Value, keys: &[DocumentPublicKey], generation: &[String], property: &str,
-                   covered: &mut Option<Vec<String>>) -> std::result::Result<bool, (DocumentSignatureStatus, String)> {
+                   covered: &mut Option<Vec<String>>)
+                   -> std::result::Result<(bool, SignatureMaterial), (DocumentSignatureStatus, String)> {
     use DocumentSignatureStatus::{AmbiguousPublicKey, Malformed, UnknownPublicKey, UnsupportedAlgorithm};
     if !entry.is_object() {
         return Err((Malformed, "The signature is not a JSON object.".into()));
@@ -324,7 +330,10 @@ fn check_signature(document: &Value, entry: &Value, keys: &[DocumentPublicKey], 
     if candidates[1..].iter().any(|other| identity(other) != identity(key)) {
         return Err((AmbiguousPublicKey, format!("Conflicting public keys for {key_id}.")));
     }
-    scheme.verify(algorithm, key, message.as_bytes(), value, encoding).map_err(|e| (Malformed, e.to_string()))
+    let malformed = |e: Error| (Malformed, e.to_string());
+    let key = key.bytes("raw").map_err(malformed)?;
+    let valid = scheme.verify(algorithm, &key, message.as_bytes(), value, encoding).map_err(malformed)?;
+    Ok((valid, SignatureMaterial::new("JCS", algorithm, &key, message.as_bytes())))
 }
 
 enum Scheme {
@@ -349,8 +358,7 @@ impl Scheme {
 
     /// An error means that the key or the signature is none, not that the
     /// signature is wrong.
-    fn verify(&self, name: &str, key: &DocumentPublicKey, message: &[u8], signature: &str, encoding: &str) -> Result<bool> {
-        let key = key.bytes("raw")?;
+    fn verify(&self, name: &str, key: &[u8], message: &[u8], signature: &str, encoding: &str) -> Result<bool> {
         let signature = match encoding {
             "hex" => from_hex(signature)?,
             "base64" => from_base64(signature),
@@ -360,7 +368,7 @@ impl Scheme {
         match self {
             Self::Ecdsa(curve, hash) => {
                 // Coordinates without a prefix are no SEC 1 point.
-                let key = PublicKey::from_bytes(*curve, &key).ok().filter(|point| point.as_bytes() == key && point.is_valid())
+                let key = PublicKey::from_bytes(*curve, key).ok().filter(|point| point.as_bytes() == key && point.is_valid())
                     .ok_or_else(invalid_key)?;
                 let signature = match Signature::from_bytes(*curve, &signature) {
                     Ok(signature) => signature,
@@ -371,13 +379,13 @@ impl Scheme {
                 Ok(key.verify(&hash(message), &signature))
             }
             Self::Raw(algorithm) => {
-                if !algorithm.is_valid_public_key(&key) {
+                if !algorithm.is_valid_public_key(key) {
                     return Err(invalid_key());
                 }
                 if signature.len() != algorithm.signature_size() {
                     bail!("An {name} signature cannot have {} bytes.", signature.len());
                 }
-                Ok(algorithm.verify(message, &signature, &key))
+                Ok(algorithm.verify(message, &signature, key))
             }
         }
     }

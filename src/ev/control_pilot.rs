@@ -42,7 +42,8 @@ pub(super) fn verify(session: &Session<'_>) -> Value {
         let check = session.check_single(message, &format!("/legallyRelevantLogMessages/{index}"), &policy);
         if check.signatures.is_invalid() {
             findings.error("CP_EVENT_SIGNATURE_INVALID", format!(
-                "CP_STATE_CHANGED event at '{}' failed signature verification ('{}').", stated(message, "timestamp"), check.signatures.status()));
+                "CP_STATE_CHANGED event at '{}' failed signature verification ('{}').",
+                stated(message, "timestamp"), check.signatures.status()));
         } else if check.signatures.status() == DocumentSignaturesStatus::Unsigned {
             status = status.max(Status::Unsigned);
         }

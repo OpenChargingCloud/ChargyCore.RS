@@ -71,7 +71,8 @@ struct Reconciliation<'s, 'a> {
 }
 
 /// `None` when there is nothing to compare.
-pub(super) fn verify<'a>(session: &Session<'a>, series: &[Series<'a>], balance: Option<&Value>, certificates: Option<&Value>) -> Option<Value> {
+pub(super) fn verify<'a>(session: &Session<'a>, series: &[Series<'a>], balance: Option<&Value>,
+                         certificates: Option<&Value>) -> Option<Value> {
     let model = session.json.get("evReconciliation").filter(|model| !model.is_null());
     if model.is_none() && (series.is_empty() || session.json.items("measurements").len() == 0) {
         return None;
@@ -130,7 +131,8 @@ impl<'s, 'a> Reconciliation<'s, 'a> {
         if !calibrated {
             findings.information("RECONCILIATION_EV_UNCALIBRATED", "EV calibration is unproven.");
         }
-        let expected = |member: &str| self.model.filter(|model| model.get(member).is_some()).map_or(name.into(), |model| stated(model, member));
+        let expected = |member: &str| self.model.filter(|model| model.get(member).is_some())
+            .map_or(name.into(), |model| stated(model, member));
         if station.is_none() {
             unresolved(&mut findings, format!("Station register missing or ambiguous: {}", expected("stationEnergyMeterId")));
         }
@@ -163,7 +165,8 @@ impl<'s, 'a> Reconciliation<'s, 'a> {
         let auxiliary = self.auxiliary().filter(|_| is_battery);
         let auxiliary_points = is_battery.then(|| points_of(auxiliary, &mut findings));
         let common: Vec<i64> = station_points.iter().map(|point| point.time)
-            .filter(|time| find(&vehicle_points, *time).is_some() && auxiliary_points.as_ref().is_none_or(|points| find(points, *time).is_some()))
+            .filter(|time| find(&vehicle_points, *time).is_some()
+                && auxiliary_points.as_ref().is_none_or(|points| find(points, *time).is_some()))
             .collect();
 
         let mut result = ObjectBuilder::new();
@@ -273,7 +276,8 @@ impl<'s, 'a> Reconciliation<'s, 'a> {
         let Some(clock) = clock else { return Vec::new() };
         *status = clock.status.max(*status);
         if clock.is_invalid() {
-            findings.error("RECONCILIATION_CLOCK_INVALID", format!("Clock comparison '{}' failed verification.", stated(clock.json, "@id")));
+            findings.error("RECONCILIATION_CLOCK_INVALID",
+                           format!("Clock comparison '{}' failed verification.", stated(clock.json, "@id")));
             return Vec::new();
         }
         ordered(json.items("values").map(|reading| {
@@ -299,7 +303,8 @@ fn point(reading: &Value, time: i64, uncertain_time: bool) -> Option<Point<'_>> 
 }
 
 /// The four readings of the balance, each with its own uncertainty.
-fn balance_terms(charging: bool, begin: i64, end: i64, station: &[Point<'_>], vehicle: &[Point<'_>], policy: &BalancePolicy) -> Vec<EnergyTerm> {
+fn balance_terms(charging: bool, begin: i64, end: i64, station: &[Point<'_>], vehicle: &[Point<'_>],
+                 policy: &BalancePolicy) -> Vec<EnergyTerm> {
     let mut terms = Vec::new();
     let mut uncertain_time = false;
     for (name, points, positive) in [("station", station, charging), ("vehicle", vehicle, !charging)] {
@@ -309,7 +314,8 @@ fn balance_terms(charging: bool, begin: i64, end: i64, station: &[Point<'_>], ve
             terms.push(EnergyTerm {
                 coverage_factor: point.source.map_or_else(|| "1".into(), coverage_factor),
                 source: point.source.map(str::to_string),
-                ..EnergyTerm::new(format!("{name}.{}", if at_end { "end" } else { "begin" }), at_end != positive, joules_text(&point.energy),
+                ..EnergyTerm::new(format!("{name}.{}", if at_end { "end" } else { "begin" }), at_end != positive,
+                                  joules_text(&point.energy),
                                   point.source.and_then(joules_uncertainty).map(|uncertainty| joules_text(&uncertainty)))
             });
         }

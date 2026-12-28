@@ -24,10 +24,13 @@ pub mod uncertainty;
 
 pub use signatures::{signature_context, ReceiptKind};
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use crate::document_signatures::{canonical_object_hash, DocumentPublicKey, DocumentSignaturesStatus, DERIVED_MEMBERS};
 use crate::error::{bail, Result};
 use crate::json::{json, text_of, JsonExt, ObjectBuilder, Value};
-use crate::model::{text_enum, SessionOrigin};
+use crate::model::{text_enum, ReceiptScope, SessionOrigin};
 use crate::time::{parse_date, parse_instant, Offset};
 
 use clocks::Clock;
@@ -139,6 +142,8 @@ struct Session<'a> {
     sources: Sources<'a>,
     trusted: Option<&'a [DocumentPublicKey]>,
     clocks: Vec<Clock<'a>>,
+    /// What is learned about each signature, by its JSON pointer.
+    scopes: RefCell<HashMap<String, ReceiptScope>>,
 }
 
 impl<'a> Session<'a> {
@@ -148,6 +153,7 @@ impl<'a> Session<'a> {
             sources: Sources::new(document, &origin.receipt_documents),
             trusted: (!trusted.is_empty()).then_some(trusted),
             clocks: Vec::new(),
+            scopes: RefCell::default(),
         };
         session.clocks = json.items("clockComparisons").enumerate().map(|(index, series)| Clock::verify(&session, series, index)).collect();
         session
@@ -156,15 +162,15 @@ impl<'a> Session<'a> {
     /// Checks the signatures of a receipt and the countersignatures of the
     /// station, which cover the ones of the vehicle.
     fn check_receipt(&self, receipt: &Value, pointer: &str, policy: &Policy<'_>) -> ReceiptCheck {
-        let signatures = check_signatures(&self.sources, self.trusted, receipt, pointer, policy, None);
+        let signatures = check_signatures(self, receipt, pointer, policy, None);
         let countersignatures = (receipt.items(COUNTERSIGNATURES).len() > 0)
-            .then(|| check_signatures(&self.sources, self.trusted, receipt, pointer, policy, Some(&signatures)));
+            .then(|| check_signatures(self, receipt, pointer, policy, Some(&signatures)));
         ReceiptCheck { signatures, countersignatures }
     }
 
     /// As [`Self::check_receipt`], for receipts the station does not countersign.
     fn check_single(&self, receipt: &Value, pointer: &str, policy: &Policy<'_>) -> ReceiptCheck {
-        ReceiptCheck { signatures: check_signatures(&self.sources, self.trusted, receipt, pointer, policy, None), countersignatures: None }
+        ReceiptCheck { signatures: check_signatures(self, receipt, pointer, policy, None), countersignatures: None }
     }
 }
 
@@ -215,7 +221,8 @@ impl HashChain {
         let valid = if index == 0 {
             let first = !entry.has("previousValueHash");
             if !first {
-                findings.error(&format!("{prefix}_CHAIN_INVALID_GENESIS"), format!("First {noun} must have previousValueHash = null or omitted."));
+                findings.error(&format!("{prefix}_CHAIN_INVALID_GENESIS"),
+                               format!("First {noun} must have previousValueHash = null or omitted."));
             }
             first
         } else {
@@ -270,11 +277,10 @@ pub(crate) fn check_structure(session: &Value) -> Result<()> {
             bail!("A series about the vehicle has no values");
         }
     }
-    if session.items("evMeasurements").any(|series| series.str_at("direction").is_none()) {
-        bail!("A measurement of the vehicle does not state its direction");
-    }
-    if session.get("evReconciliation").is_some_and(|model| !model.is_null() && model.obj_at("directions").is_none()) {
-        bail!("A reconciliation has no directions");
+    if let Some(model) = session.get("evReconciliation").filter(|model| !model.is_null()) {
+        if model.obj_at("directions").is_none() || session.items("evMeasurements").any(|series| series.get("direction").is_none()) {
+            bail!("A reconciliation needs directions");
+        }
     }
     if session.items("clockComparisons").any(|series| series.obj_at("evClock").is_none()) {
         bail!("A clock comparison does not name the clock of the vehicle");
@@ -292,8 +298,8 @@ fn has_certificates(certificates: &Value) -> bool {
 }
 
 /// `None` when the session has no data of a vehicle. `document` declares the
-/// keys and the vehicles.
-pub(crate) fn verify_session(json: &Value, document: &Value, origin: &SessionOrigin, options: &Options<'_>) -> Option<Value> {
+/// keys and the vehicles. `origin` learns who had to sign what.
+pub(crate) fn verify_session(json: &Value, document: &Value, origin: &mut SessionOrigin, options: &Options<'_>) -> Option<Value> {
     let any = |key: &str| json.items(key).len() > 0;
     let certificates = options.certificates.as_ref();
     let relevant_certificates = certificates.filter(|certificates| has_certificates(certificates));
@@ -321,11 +327,12 @@ pub(crate) fn verify_session(json: &Value, document: &Value, origin: &SessionOri
     let reconciliation = reconciliation::verify(&session, &measurements, options.energy_balance, certificates);
     findings.merge(relevant_certificates.into_iter().flat_map(|certificates| certificates.items("findings")));
 
-    let parts = [&confirmations, &scheduled].into_iter().flatten().filter_map(Value::as_array).flatten().chain(&control_pilot).chain(&reconciliation);
+    let parts = [&confirmations, &scheduled].into_iter().flatten().filter_map(Value::as_array).flatten()
+        .chain(&control_pilot).chain(&reconciliation);
     let status = session.clocks.iter().map(|clock| clock.status).chain(measurements.iter().map(|series| series.status))
         .chain(parts.filter_map(|part| part.str_at("status")?.parse().ok()))
         .max().unwrap_or(Status::Valid);
-    Some(ObjectBuilder::new()
+    let result = ObjectBuilder::new()
         .set("status", findings.worsen(status))
         .opt("electricVehicleId", vehicle_id.cloned())
         .opt("vehicleResolved", vehicle_resolved)
@@ -338,7 +345,9 @@ pub(crate) fn verify_session(json: &Value, document: &Value, origin: &SessionOri
         .opt("reconciliationResult", reconciliation)
         .opt("dccVerification", relevant_certificates.cloned())
         .set("findings", findings.to_json())
-        .build())
+        .build();
+    origin.receipt_scopes = session.scopes.take();
+    Some(result)
 }
 
 /// The result about a session in short, for a list of sessions. `certificates`
@@ -378,3 +387,6 @@ pub fn session_summary(result: &Value, certificates: Option<Value>) -> Value {
         .set("findingCodes", finding_codes)
         .build()
 }
+
+#[cfg(test)]
+mod tests;

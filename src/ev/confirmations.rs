@@ -34,7 +34,8 @@ pub(super) fn verify(session: &Session<'_>) -> Value {
         let id = stated(confirmation, "@id");
         match confirmation.str_at("decision") {
             Some("rejected") if confirmation.str_at("errorCode").is_none_or(|code| code.trim().is_empty()) =>
-                findings.error("EV_CONFIRMATION_MISSING_ERROR_CODE", format!("Rejected EV confirmation '{id}' must carry a non-empty errorCode.")),
+                findings.error("EV_CONFIRMATION_MISSING_ERROR_CODE",
+                               format!("Rejected EV confirmation '{id}' must carry a non-empty errorCode.")),
             Some("acknowledged") => findings.information("EV_CONFIRMATION_RECEIPT_ONLY", format!(
                 "EV confirmation '{id}' is receipt-only ('acknowledged') and does not confirm measurement correctness.")),
             _ => {}
@@ -68,7 +69,8 @@ pub(super) fn verify(session: &Session<'_>) -> Value {
                 "stationReadingRef (meter '{}', reading '{}') was not found in session.measurements[].",
                 stated(reference, "energyMeterId"), stated(reference, "reading")));
         }
-        let vehicle_matched = confirmation.get("evReadingRef").map(|reference| match_vehicle_reading(session.json, confirmation, reference));
+        let vehicle_matched = confirmation.get("evReadingRef")
+            .map(|reference| match_vehicle_reading(session.json, confirmation, reference));
         if vehicle_matched == Some(false) {
             findings.warning("EV_CONFIRMATION_EV_READING_NOT_FOUND", format!(
                 "evReadingRef (meter '{}') was not found in session.evMeasurements[].",
