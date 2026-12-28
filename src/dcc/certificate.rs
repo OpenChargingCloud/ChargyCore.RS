@@ -6,12 +6,17 @@
 
 //! Reading a certificate and checking who signed it.
 
+use std::borrow::Cow;
+
+use metrological_cbor::CborValue;
+
 use super::document::{self, Element, DCC};
 use super::keys::{Algorithm, Key};
 use super::signature::{verify_xml, Failure, Keys, Outcome, SignaturePolicy};
-use super::{consistency, validation, Certificate, TrustPolicy, TrustedKey};
+use super::mcbor::{self, Translated};
+use super::{consistency, cose, validation, Certificate, TrustPolicy, TrustedKey};
 use crate::bytes::{from_hex, sha256, to_hex};
-use crate::error::Error;
+use crate::error::{bail, Error};
 use crate::json::{json, Value};
 
 pub fn finding(code: &str, severity: &str, details: String) -> Value {
@@ -22,6 +27,10 @@ pub fn finding(code: &str, severity: &str, details: String) -> Value {
 enum Signed {
     /// The document an XML signature is about.
     Xml(String),
+    /// The same, for a binary certificate which was made from a signed document.
+    Preserved(String),
+    Cose(Vec<u8>),
+    Nothing,
 }
 
 /// A certificate which has been read, whatever it is worth.
@@ -46,21 +55,73 @@ pub fn is_xml(text: &str) -> bool {
     text.trim_start().starts_with('<') && text.contains("digitalCalibrationCertificate") && document::parse(text).is_ok_and(|root| is_root(&root))
 }
 
+/// The bytes of a binary certificate, which may also be written in hexadecimal notation.
+pub fn binary(data: &[u8]) -> Option<Cow<'_, [u8]>> {
+    if let Some(hex) = data.strip_prefix(b"mcbor-hex:") {
+        let hex = std::str::from_utf8(hex).ok()?.trim();
+        return from_hex(hex).ok().filter(|bytes| bytes.len() > 1).map(Cow::Owned);
+    }
+    (data.starts_with(&[0xD8, 0x62]) || data.starts_with(&[0xD9, 0xD9, 0xF7])).then_some(Cow::Borrowed(data))
+}
+
+/// Translates a binary certificate into its XML form.
+pub fn translated(data: &[u8]) -> Result<(Translated, bool), Error> {
+    let root = mcbor::decode(data)?;
+    if let CborValue::Tag(mcbor::SELF_DESCRIBED, inner) = &root {
+        if matches!(**inner, CborValue::Map(_)) {
+            return Ok((mcbor::translate_root(inner)?, false));
+        }
+    }
+    match cose::payload(root)? {
+        Some(payload) => Ok((mcbor::translate(&payload)?, true)),
+        None => bail!("Neither a certificate nor a signed one"),
+    }
+}
+
+/// Reads the XML form. The first reason is about the text, the second one about its meaning.
+fn read(xml: &str, allow_final: bool) -> Result<Element, [Option<Error>; 2]> {
+    let root = document::parse(xml).map_err(|error| [Some(error), None])?;
+    validation::validate(&root, allow_final).map_err(|error| [Some(error), None])?;
+    consistency::check(&root).map_err(|error| [None, Some(error)])?;
+    Ok(root)
+}
+
 impl Document {
     pub fn new(data: &[u8], allow_final: bool) -> Self {
-        let text = text_of(data);
-        let root = document::parse(&text).and_then(|root| validation::validate(&root, allow_final).map(|()| root))
-            .map_err(|error| format!("DCC failed PTB v3.4.0 / D-SI v2.3.0 XSD validation: {}", error.message()))
-            .and_then(|root| match consistency::check(&root) {
-                Ok(()) => Ok(root),
-                Err(_) => Err("DCC XML could not be parsed into a DigitalCalibrationCertificate domain model.".to_string()),
+        let binary = binary(data);
+        let sha256 = to_hex(&sha256(binary.as_deref().unwrap_or(data)));
+        let invalid = |kind: &str, error: Error| format!("{kind} failed PTB v3.4.0 / D-SI v2.3.0 XSD validation: {}", error.message());
+        let Some(binary) = binary else {
+            let text = text_of(data);
+            let root = read(&text, allow_final).map_err(|reasons| match reasons {
+                [Some(error), _] => invalid("DCC", error),
+                _ => "DCC XML could not be parsed into a DigitalCalibrationCertificate domain model.".into(),
             });
-        Self { sha256: to_hex(&sha256(data)), root, signed: Signed::Xml(text) }
+            return Self { sha256, root, signed: Signed::Xml(text) };
+        };
+        let failed = |error: Error| format!("mCBOR-DCC decoding failed: {}", error.message());
+        match translated(&binary) {
+            Err(error) => Self { sha256, root: Err(failed(error)), signed: Signed::Nothing },
+            Ok((certificate, is_signed)) => {
+                let root = read(&certificate.xml, allow_final).map_err(|reasons| match reasons {
+                    [Some(error), _] => invalid("mCBOR-DCC", error),
+                    [_, error] => failed(error.unwrap_or_else(|| Error::new("Inconsistent values"))),
+                });
+                let signed = match certificate.signatures {
+                    _ if is_signed => Signed::Cose(binary.into_owned()),
+                    0 => Signed::Nothing,
+                    _ => Signed::Preserved(certificate.xml),
+                };
+                Self { sha256, root, signed }
+            }
+        }
     }
 
     fn check(&self, keys: Keys<'_>, policy: SignaturePolicy) -> Outcome {
         match &self.signed {
-            Signed::Xml(text) => verify_xml(text, keys, policy),
+            Signed::Xml(text) | Signed::Preserved(text) => verify_xml(text, keys, policy),
+            Signed::Cose(data) => cose::verify(data, keys, policy),
+            Signed::Nothing => Failure::Unsigned.into(),
         }
     }
 
@@ -142,6 +203,8 @@ impl Signature {
     pub fn check(document: &Document, trust: &Trust<'_>, findings: &mut Vec<Value>) -> Self {
         let label = match document.signed {
             Signed::Xml(_) => "DCC XMLDSig",
+            Signed::Preserved(_) => "mCBOR-DCC preserved XMLDSig",
+            Signed::Cose(_) | Signed::Nothing => "mCBOR-DCC COSE_Sign",
         };
         let mut report = |code, severity, details: String| findings.push(finding(code, severity, details));
         let signer = trust.unknown_signer();
@@ -159,6 +222,10 @@ impl Signature {
         };
         let unchecked = |reason: &Failure| format!("{label} signature could not be checked: {reason}");
         match failure {
+            Failure::Unsigned if matches!(document.signed, Signed::Nothing) => {
+                report("DCC_UNSIGNED", "error", "Binary mCBOR-DCC carries neither an RFC 9052 COSE_Sign signature nor preserved W3C XMLDSig signatures.".into());
+                of("unsigned")
+            }
             Failure::Unsigned => {
                 let details = "Digital Calibration Certificate carries no W3C XMLDSig signature.";
                 report("DCC_UNSIGNED", "error", details.into());

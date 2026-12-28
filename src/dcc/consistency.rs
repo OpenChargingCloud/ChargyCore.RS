@@ -8,34 +8,23 @@
 //! numbers, and the columns of a list belong together.
 
 use super::document::{tokens, Element, DCC, SI};
+use super::quantity::decimal;
 use crate::decimal::Decimal;
 use crate::error::{bail, Result};
-
-/// Numbers beyond these limits are no measurements, but slow to calculate with.
-const MAX_DIGITS: usize = 1000;
-const MAX_EXPONENT: i64 = 10_000;
-
-fn number(text: &str) -> Option<Decimal> {
-    let (mantissa, exponent) = text.split_once(['e', 'E']).unwrap_or((text, "0"));
-    let digits = mantissa.chars().filter(char::is_ascii_digit).skip_while(|digit| *digit == '0').count();
-    let places = mantissa.split_once('.').map_or(0, |(_, places)| places.len());
-    let exponent = exponent.parse::<i64>().ok()?.checked_sub(i64::try_from(places).ok()?)?;
-    if digits > MAX_DIGITS || exponent.abs() > MAX_EXPONENT { None } else { Decimal::parse(text).ok() }
-}
 
 /// Whether the text is a value for the element, which may be a column of a list.
 fn is_value(name: &str, text: &str) -> bool {
     let one = Decimal::new(1, 0);
     match name {
-        "coverageProbability" => text == "NaN" || number(text).is_some_and(|value| !value.is_negative() && value <= one),
-        "degreesOfFreedom" => matches!(text, "NaN" | "INF") || number(text).is_some_and(|value| value >= one),
-        "effectiveDegreesOfFreedom" => matches!(text, "NaN" | "INF") || number(text).is_some_and(|value| !value.is_negative() && !value.is_zero()),
-        "valueCorrelation" => text == "NaN" || number(text).is_some_and(|value| value.abs() <= one),
-        "coverageFactor" => number(text).is_some_and(|value| value >= one),
-        "valueStandardMU" | "valueExpandedMU" => number(text).is_some_and(|value| !value.is_negative()),
+        "coverageProbability" => text == "NaN" || decimal(text).is_some_and(|value| !value.is_negative() && value <= one),
+        "degreesOfFreedom" => matches!(text, "NaN" | "INF") || decimal(text).is_some_and(|value| value >= one),
+        "effectiveDegreesOfFreedom" => matches!(text, "NaN" | "INF") || decimal(text).is_some_and(|value| !value.is_negative() && !value.is_zero()),
+        "valueCorrelation" => text == "NaN" || decimal(text).is_some_and(|value| value.abs() <= one),
+        "coverageFactor" => decimal(text).is_some_and(|value| value >= one),
+        "valueStandardMU" | "valueExpandedMU" => decimal(text).is_some_and(|value| !value.is_negative()),
         "value" | "valueContributionMU" | "intervalMin" | "intervalMax" | "distrParameter1" | "distrParameter2" | "relativeUncertaintyValue"
         | "valueLowerBoundIncluded" | "valueLowerBoundExcluded" | "valueUpperBoundIncluded" | "valueUpperBoundExcluded"
-        | "valueReal" | "valueImag" | "valueMagnitude" | "valuePhase" => number(text).is_some(),
+        | "valueReal" | "valueImag" | "valueMagnitude" | "valuePhase" => decimal(text).is_some(),
         _ => true,
     }
 }
@@ -114,7 +103,7 @@ fn check_quantity(element: &Element, has_unit: bool) -> Result<()> {
             if !has_unit && is_blank(element.si("unit")) || is_unknown("unitPhase") {
                 bail!("The quantity has no unit");
             }
-            let limits = [bound("Lower", ""), bound("Upper", "")].map(|limit| number(limit?.text().trim()));
+            let limits = [bound("Lower", ""), bound("Upper", "")].map(|limit| decimal(limit?.text().trim()));
             if matches!(&limits, [Some(lower), Some(upper)] if lower > upper) {
                 bail!("The lower limit exceeds the upper limit");
             }
@@ -167,7 +156,7 @@ fn check_element(element: &Element, has_unit: bool) -> Result<()> {
             check_element(child, has_unit)?;
         } else if &*child.name.ns == SI || name == "relativeUncertaintyValue" {
             let text = child.text();
-            let invalid = tokens(&text).find(|value| !is_value(name, value) && !(is_relative && name == "coverageFactor" && number(value).is_none()));
+            let invalid = tokens(&text).find(|value| !is_value(name, value) && !(is_relative && name == "coverageFactor" && decimal(value).is_none()));
             if let Some(value) = invalid {
                 bail!("'{value}' is no valid '{}'", child.name.local);
             }
