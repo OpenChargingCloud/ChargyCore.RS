@@ -22,7 +22,7 @@ use crate::model::{
 };
 use crate::time::{is_calendar_date, parse_date, to_iso_string};
 
-const PREFIX: &str = "128.8.0";
+pub(crate) const PREFIX: &str = "128.8.0";
 const FIELDS: [&str; 14] = ["ST", "CT", "CD", "TV", "BV", "CSC", "SP", "RV", "SI", "CS", "HW", "DT", "PK", "SG"];
 /// What precedes a point of secp256r1 in a DER encoded public key.
 const DER_KEY_PREFIX: &str = "3059301306072a8648ce3d020106082a8648ce3d030107034200";
@@ -212,8 +212,8 @@ fn validate(fields: &Object) -> Result<Value> {
     }))
 }
 
-/// Reads a document and verifies its signature.
-fn read(text: &str) -> Result<Value> {
+/// The document without its frame, the part that is signed, and the fields.
+fn split(text: &str) -> Result<(&str, &str, Object)> {
     let text = unframe(text);
     let Some(text) = text.find(PREFIX).map(|start| &text[start..]) else { bail!("Charging data is not valid") };
     let Some((payload, _)) = text.split_once("(SG:") else { bail!("No signature present in data tuple") };
@@ -226,6 +226,19 @@ fn read(text: &str) -> Result<Value> {
     if fields.values().any(|value| value == "") {
         bail!("Missing fields in the data tuple");
     }
+    Ok((text, payload, fields))
+}
+
+/// The `signedPayload` of a document and its `data`, which is `null` when a
+/// field is invalid. The confirmations of vehicles refer to them.
+pub(crate) fn parse_data_set(text: &str) -> Result<Value> {
+    let (_, payload, fields) = split(text)?;
+    Ok(json!({ "signedPayload": payload, "data": validate(&fields).ok() }))
+}
+
+/// Reads a document and verifies its signature.
+fn read(text: &str) -> Result<Value> {
+    let (text, payload, fields) = split(text)?;
     let data = validate(&fields)?;
     let key = data["publicKey"]["value"].clone();
     let hash = sha256(payload.as_bytes());

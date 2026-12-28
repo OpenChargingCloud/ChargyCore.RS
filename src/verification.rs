@@ -30,6 +30,7 @@ pub(crate) struct DetachedKeys {
 /// Every series must be a list of readings, or nothing can be verified.
 fn check_structure(record: &Value) -> Result<()> {
     for session in record.items("chargingSessions") {
+        ev::check_structure(session)?;
         match session.get("measurements") {
             None | Some(Value::Null) => {}
             Some(Value::Array(series)) => {

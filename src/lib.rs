@@ -33,7 +33,7 @@ pub mod display;
 pub mod document_signatures;
 pub mod energy;
 mod error;
-mod ev;
+pub mod ev;
 pub mod formats;
 pub mod i18n;
 pub mod import;
