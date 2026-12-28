@@ -59,7 +59,8 @@ pub fn is_xml(text: &str) -> bool {
 pub fn binary(data: &[u8]) -> Option<Cow<'_, [u8]>> {
     if let Some(hex) = data.strip_prefix(b"mcbor-hex:") {
         let hex = std::str::from_utf8(hex).ok()?.trim();
-        return from_hex(hex).ok().filter(|bytes| bytes.len() > 1).map(Cow::Owned);
+        let is_strict = hex.len() > 3 && hex.bytes().all(|digit| digit.is_ascii_hexdigit());
+        return is_strict.then(|| from_hex(hex).ok()).flatten().map(Cow::Owned);
     }
     (data.starts_with(&[0xD8, 0x62]) || data.starts_with(&[0xD9, 0xD9, 0xF7])).then_some(Cow::Borrowed(data))
 }
@@ -220,7 +221,6 @@ impl Signature {
             }
             return Self { integrity: "intact", signer: "trusted", is_policy_satisfied: true, outcome };
         };
-        let unchecked = |reason: &Failure| format!("{label} signature could not be checked: {reason}");
         match failure {
             Failure::Unsigned if matches!(document.signed, Signed::Nothing) => {
                 report("DCC_UNSIGNED", "error", "Binary mCBOR-DCC carries neither an RFC 9052 COSE_Sign signature nor preserved W3C XMLDSig signatures.".into());
@@ -230,14 +230,6 @@ impl Signature {
                 let details = "Digital Calibration Certificate carries no W3C XMLDSig signature.";
                 report("DCC_UNSIGNED", "error", details.into());
                 of("unsigned")
-            }
-            Failure::UnsupportedAlgorithm(_) if trust.keys.is_empty() => {
-                report("DCC_NO_TRUST_ANCHORS", "informational", unchecked(failure));
-                of("notCheckable")
-            }
-            Failure::UnsupportedAlgorithm(_) => {
-                report("DCC_UNTRUSTED_SIGNER", "warning", unchecked(failure));
-                of("notCheckable")
             }
             Failure::NoEmbeddedKey if trust.keys.is_empty() => {
                 let details = "signature could not be checked because neither trusted laboratory keys nor an embedded public key are present.";

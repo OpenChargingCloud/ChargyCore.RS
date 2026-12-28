@@ -276,11 +276,13 @@ impl Profile {
             let values = either(true, "relativeUncertaintyValue", "relativeUncertaintyValueXMLList");
             let units = either(false, "unitRelativeUncertainty", "unitRelativeUncertaintyXMLList");
             let factors = either(false, "coverageFactor", "coverageFactorXMLList");
-            let (units, factors): (Vec<_>, Vec<_>) = (tokens(&units).collect(), tokens(&factors).collect());
+            let units: Vec<_> = tokens(&units).collect();
+            // One unreadable factor makes all of them unreadable.
+            let factors: Vec<_> = tokens(&factors).map(quantity::decimal).collect::<Option<_>>().unwrap_or_default();
             for (index, value) in tokens(&values).enumerate() {
                 let unit = units.get(index).or(units.first()).and_then(|unit| percent_factor(unit));
-                let factor = factors.get(index).or(factors.first()).map_or(Some(2i64.into()), |factor| quantity::decimal(factor));
-                if let (Some(value), Some(unit), Some(factor)) = (quantity::decimal(value), unit, factor) {
+                let factor = factors.get(index).or(factors.first()).cloned().unwrap_or_else(|| 2i64.into());
+                if let (Some(value), Some(unit)) = (quantity::decimal(value), unit) {
                     self.uncertain(scope, &Expanded { value: value.abs().mul(&unit).round(WORKING), factor });
                 }
             }

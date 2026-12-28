@@ -274,6 +274,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "bzip2",
+ "fips204",
  "flate2",
  "image",
  "lopdf",

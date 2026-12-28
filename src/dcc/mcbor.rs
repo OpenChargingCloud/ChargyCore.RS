@@ -38,7 +38,7 @@ const TYPES: &str = "
     CustomXml = element:Xml +Refs
     Software = name:Text release type description:RichContent +Refs
     RefTypeDefinition = +Base namespace link release value procedure @refType
-    CoreData = countryCodeISO3166_1 usedLangCodeISO639_1[] mandatoryLangCodeISO639_1[] uniqueIdentifier identifications/identification:Identification receiptDate beginPerformanceDate endPerformanceDate performanceLocation:Place issueDate reportAmendedSubstituted:Amendment previousReport:Hash
+    CoreData = countryCodeISO3166_1 usedLangCodeISO639_1[] mandatoryLangCodeISO639_1[] uniqueIdentifier identifications/identification:Identification receiptDate:date beginPerformanceDate:date endPerformanceDate:date performanceLocation:Place issueDate:date reportAmendedSubstituted:Amendment previousReport:Hash
     Place = .value +Refs
     Amendment = typeOfChange replacedUniqueIdentifier +Refs
     ItemList = name:Text equipmentClasses[]=equipmentClass:EquipmentClass description:RichContent owner:Contact manufacturer:Contact identifications/identification:Identification items[]=item:Item @id @refId
@@ -51,7 +51,7 @@ const TYPES: &str = "
     Location = fields:Union
     PositionCoordinates = positionCoordinateSystem reference declaration:RichContent positionCoordinate1:Real positionCoordinate2:Real positionCoordinate3:Real link +Refs
     Hash = referral:Text referralID procedure value description:RichContent inValidityRange:bool traceable:bool linkedReport:Hash +Refs
-    Statement = +Base countryCodesISO3166[]=countryCodeISO3166_1 convention traceable:bool norms[]=norm references[]=reference links[]=link declaration:RichContent valid:bool validXMLList:bools date period respAuthority:Contact conformity conformityXMLList:texts data:Data nonSIDefinition nonSIUnit location:Location +Refs
+    Statement = +Base countryCodesISO3166[]=countryCodeISO3166_1 convention traceable:bool norms[]=norm references[]=reference links[]=link declaration:RichContent valid:bool validXMLList:bools date:date period respAuthority:Contact conformity conformityXMLList:texts data:Data nonSIDefinition nonSIUnit location:Location +Refs
     Context = measurands//measurand:Measurand usedMethods/usedMethod:UsedMethod usedSoftware/software:Software measuringEquipments:MeasuringEquipmentList influenceConditions/influenceCondition:InfluenceCondition
     MeasurementResultList = +Context measurementMetaData/metaData:Statement measurementResults[]=measurementResult:MeasurementResult
     MeasurementResult = +Base +Context results/result:Result measurementMetaData/metaData:Statement +Refs
@@ -217,6 +217,10 @@ fn scalar(value: &CborValue, kind: &str) -> Result<Option<String>> {
     };
     Ok(Some(match (kind, value) {
         ("text", _) => text(value)?.to_string(),
+        ("date", _) => match text(value)? {
+            date if date.trim() == date => date.to_string(),
+            date => bail!("'{date}' is no valid date"),
+        },
         ("bool", CborValue::Bool(value)) => value.to_string(),
         ("bytes", CborValue::Bytes(data)) => to_base64(data),
         ("int", CborValue::Int(number)) => match number.to_string() {
@@ -236,6 +240,10 @@ fn scalar(value: &CborValue, kind: &str) -> Result<Option<String>> {
             None => return Ok(None),
         },
         ("texts", _) => return column("text"),
+        ("tokens", _) if items(value)?.iter().any(|item| text(item).is_ok_and(|text| text.contains(char::is_whitespace))) => {
+            bail!("A reference contains white space")
+        }
+        ("tokens", _) => return column("text"),
         ("bools", _) => return column("bool"),
         ("ints", _) => return column("int"),
         ("decimals", _) => return column("decimal"),
@@ -249,8 +257,11 @@ fn scalar(value: &CborValue, kind: &str) -> Result<Option<String>> {
 fn fill(element: &mut Element, map: &Map<'_>, kind: &str) -> Result<()> {
     let Some(fields) = CERTIFICATE_TYPES.get(kind) else { bail!("Unknown type '{kind}'") };
     for field in fields {
-        if let Some(value) = map.get(field.key) {
-            add(element, field, value)?;
+        match map.get(field.key) {
+            Some(value) => add(element, field, value)?,
+            // An element would only be empty.
+            None if field.form == Form::Own => bail!("Missing '{}'", field.key),
+            None => {}
         }
     }
     Ok(())
@@ -269,7 +280,7 @@ pub fn add(element: &mut Element, field: &Field, value: &CborValue) -> Result<()
         Form::Own => vec![Node::Text(text(value)?.to_string())],
         Form::Attribute => {
             let kind = match field.key {
-                "refId" | "refType" => "texts",
+                "refId" | "refType" => "tokens",
                 "index" | "listDimension" => "int",
                 _ => "text",
             };
@@ -346,7 +357,8 @@ fn convert(ns: &str, name: &str, value: &CborValue, kind: &str) -> Result<Vec<No
             let map = Map::read(value)?;
             let (key, expected, called) = match map.text("kind")? {
                 "single" => ("real", "real", "relativeUncertaintySingle"),
-                _ => ("list", "realListXMLList", "relativeUncertaintyXmlList"),
+                "xmlList" => ("list", "realListXMLList", "relativeUncertaintyXmlList"),
+                kind => bail!("Unknown kind '{kind}'"),
             };
             let mut quantity = mcbor_si::quantity(map.required(key)?)?;
             if quantity.name.local != expected {
@@ -411,6 +423,9 @@ fn quantity_value(value: &CborValue) -> Result<Element> {
         Some("charsXMLList") => {
             let CborValue::Array(values) = map.required("values")? else { bail!("Expected an array") };
             let values = values.iter().map(text).collect::<Result<Vec<_>>>()?;
+            if values.iter().any(|value| value.is_empty() || value.contains(char::is_whitespace)) {
+                bail!("The values of 'charsXMLList' contain white space");
+            }
             Ok(element(DCC, "charsXMLList").with_text(values.join(" ")))
         }
         _ => mcbor_si::quantity(value),

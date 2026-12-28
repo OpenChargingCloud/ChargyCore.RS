@@ -20,6 +20,7 @@ mod quantity;
 mod schema;
 mod session;
 mod signature;
+mod slh_dsa;
 mod validation;
 
 use crate::error::{bail, Result};
