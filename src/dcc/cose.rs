@@ -209,12 +209,10 @@ fn check(envelope: &Envelope, signature: &CborValue, keys: Keys<'_>, attempts: &
     let matched = match keys {
         Keys::Embedded => {
             let Some(key) = enclosed_key else { return Err(Failure::NoEmbeddedKey) };
-            algorithm.supported()?;
             let key = Key::from_spki(algorithm, key)?;
             attempts.first_match(std::iter::once(&key), &message, signature)?.spki()
         }
         Keys::Trusted(keys) => {
-            algorithm.supported()?;
             // The stated key is tried first, as the number of attempts is limited.
             let is_stated = |key: &Key| Some(key.spki().as_slice()) == enclosed_key;
             let mut keys: Vec<_> = keys.iter().filter(|key| key.algorithm == algorithm).collect();

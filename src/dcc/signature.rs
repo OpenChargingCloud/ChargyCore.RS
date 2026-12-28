@@ -34,7 +34,6 @@ pub enum Failure {
     NoMatchingKey,
     PolicyNotSatisfied,
     /// Nobody knows whether the signature is valid.
-    UnsupportedAlgorithm(&'static str),
     Invalid(String),
 }
 
@@ -45,15 +44,8 @@ impl std::fmt::Display for Failure {
             Self::NoEmbeddedKey => "Missing public key within the signature.",
             Self::NoMatchingKey => "No matching verification key or invalid signature.",
             Self::PolicyNotSatisfied => "Signature policy not satisfied.",
-            Self::UnsupportedAlgorithm(id) => return write!(f, "The signature algorithm '{id}' is not supported."),
             Self::Invalid(reason) => reason,
         })
-    }
-}
-
-impl Algorithm {
-    pub fn supported(&'static self) -> Result<(), Failure> {
-        if self.is_supported() { Ok(()) } else { Err(Failure::UnsupportedAlgorithm(self.id)) }
     }
 }
 
@@ -300,7 +292,6 @@ pub fn verify_xml(xml: &str, keys: Keys<'_>, policy: SignaturePolicy) -> Outcome
             if message != signed_info(algorithm, is_shared, &payload) {
                 return invalid("Invalid reference or digest");
             }
-            algorithm.supported()?;
             let signature = strict_base64(&single(block, DS, "SignatureValue")?.text())?;
             let matched = match keys {
                 Keys::Trusted(keys) => {

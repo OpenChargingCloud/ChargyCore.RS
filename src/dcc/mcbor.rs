@@ -249,8 +249,11 @@ fn scalar(value: &CborValue, kind: &str) -> Result<Option<String>> {
 fn fill(element: &mut Element, map: &Map<'_>, kind: &str) -> Result<()> {
     let Some(fields) = CERTIFICATE_TYPES.get(kind) else { bail!("Unknown type '{kind}'") };
     for field in fields {
-        if let Some(value) = map.get(field.key) {
-            add(element, field, value)?;
+        match map.get(field.key) {
+            Some(value) => add(element, field, value)?,
+            // An element would only be empty.
+            None if field.form == Form::Own => bail!("Missing '{}'", field.key),
+            None => {}
         }
     }
     Ok(())

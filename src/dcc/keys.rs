@@ -6,12 +6,13 @@
 
 //! The signature algorithms of calibration certificates and their keys.
 
+use fips204::traits::{SerDes, Verifier};
+use fips204::{ml_dsa_44, ml_dsa_65, ml_dsa_87, pre_hash};
 use vanaheimr_cose::hash::DigestAlgorithm;
 use vanaheimr_cose::mldsa::{mldsa_verify, MldsaParam};
 use vanaheimr_cose::rsa::{rsa_verify, RsaPublicKey, RsaScheme};
 
-use shake::digest::{ExtendableOutput, Update, XofReader};
-
+use super::slh_dsa::{shake256, Parameters};
 use crate::bytes::{from_base64, from_hex, sha256, sha384, sha512, to_base64};
 use crate::crypto::{der, Curve, PublicKey, RawAlgorithm, Signature};
 use crate::error::{bail, Result};
@@ -29,8 +30,8 @@ enum Kind {
     MlDsa(RawAlgorithm),
     /// ML-DSA together with a classic algorithm. An RSA key has this many bits.
     Composite(MldsaParam, Classic, usize),
-    /// Known by name only. Nothing that is signed with it is ever valid.
-    Unsupported,
+    HashMlDsa(MldsaParam),
+    SlhDsa,
 }
 
 /// How well an algorithm resists quantum computers.
@@ -77,8 +78,12 @@ const fn composite(id: &'static str, arc: u8, param: MldsaParam, classic: Classi
     Algorithm { id, arc, kind: Kind::Composite(param, classic, bits) }
 }
 
-const fn unsupported(id: &'static str, arc: u8) -> Algorithm {
-    Algorithm { id, arc, kind: Kind::Unsupported }
+const fn hash_ml_dsa(id: &'static str, arc: u8, param: MldsaParam) -> Algorithm {
+    Algorithm { id, arc, kind: Kind::HashMlDsa(param) }
+}
+
+const fn slh_dsa(id: &'static str, arc: u8) -> Algorithm {
+    Algorithm { id, arc, kind: Kind::SlhDsa }
 }
 
 use MldsaParam::{MlDsa44, MlDsa65, MlDsa87};
@@ -116,33 +121,33 @@ static ALGORITHMS: [Algorithm; 59] = [
     composite("mldsa87-rsa4096-pss-sha512", 53, MlDsa87, PSS384, 4096),
     composite("mldsa87-ecdsa-p521-sha512", 54, MlDsa87, P521, 0),
     composite("mldsa87-ed448-shake256", 51, MlDsa87, ED448, 0),
-    unsupported("slh-dsa-sha2-128s", 20),
-    unsupported("slh-dsa-sha2-128f", 21),
-    unsupported("slh-dsa-sha2-192s", 22),
-    unsupported("slh-dsa-sha2-192f", 23),
-    unsupported("slh-dsa-sha2-256s", 24),
-    unsupported("slh-dsa-sha2-256f", 25),
-    unsupported("slh-dsa-shake-128s", 26),
-    unsupported("slh-dsa-shake-128f", 27),
-    unsupported("slh-dsa-shake-192s", 28),
-    unsupported("slh-dsa-shake-192f", 29),
-    unsupported("slh-dsa-shake-256s", 30),
-    unsupported("slh-dsa-shake-256f", 31),
-    unsupported("hash-ml-dsa-44-with-sha512", 32),
-    unsupported("hash-ml-dsa-65-with-sha512", 33),
-    unsupported("hash-ml-dsa-87-with-sha512", 34),
-    unsupported("hash-slh-dsa-sha2-128s-with-sha256", 35),
-    unsupported("hash-slh-dsa-sha2-128f-with-sha256", 36),
-    unsupported("hash-slh-dsa-sha2-192s-with-sha512", 37),
-    unsupported("hash-slh-dsa-sha2-192f-with-sha512", 38),
-    unsupported("hash-slh-dsa-sha2-256s-with-sha512", 39),
-    unsupported("hash-slh-dsa-sha2-256f-with-sha512", 40),
-    unsupported("hash-slh-dsa-shake-128s-with-shake128", 41),
-    unsupported("hash-slh-dsa-shake-128f-with-shake128", 42),
-    unsupported("hash-slh-dsa-shake-192s-with-shake256", 43),
-    unsupported("hash-slh-dsa-shake-192f-with-shake256", 44),
-    unsupported("hash-slh-dsa-shake-256s-with-shake256", 45),
-    unsupported("hash-slh-dsa-shake-256f-with-shake256", 46),
+    slh_dsa("slh-dsa-sha2-128s", 20),
+    slh_dsa("slh-dsa-sha2-128f", 21),
+    slh_dsa("slh-dsa-sha2-192s", 22),
+    slh_dsa("slh-dsa-sha2-192f", 23),
+    slh_dsa("slh-dsa-sha2-256s", 24),
+    slh_dsa("slh-dsa-sha2-256f", 25),
+    slh_dsa("slh-dsa-shake-128s", 26),
+    slh_dsa("slh-dsa-shake-128f", 27),
+    slh_dsa("slh-dsa-shake-192s", 28),
+    slh_dsa("slh-dsa-shake-192f", 29),
+    slh_dsa("slh-dsa-shake-256s", 30),
+    slh_dsa("slh-dsa-shake-256f", 31),
+    hash_ml_dsa("hash-ml-dsa-44-with-sha512", 32, MlDsa44),
+    hash_ml_dsa("hash-ml-dsa-65-with-sha512", 33, MlDsa65),
+    hash_ml_dsa("hash-ml-dsa-87-with-sha512", 34, MlDsa87),
+    slh_dsa("hash-slh-dsa-sha2-128s-with-sha256", 35),
+    slh_dsa("hash-slh-dsa-sha2-128f-with-sha256", 36),
+    slh_dsa("hash-slh-dsa-sha2-192s-with-sha512", 37),
+    slh_dsa("hash-slh-dsa-sha2-192f-with-sha512", 38),
+    slh_dsa("hash-slh-dsa-sha2-256s-with-sha512", 39),
+    slh_dsa("hash-slh-dsa-sha2-256f-with-sha512", 40),
+    slh_dsa("hash-slh-dsa-shake-128s-with-shake128", 41),
+    slh_dsa("hash-slh-dsa-shake-128f-with-shake128", 42),
+    slh_dsa("hash-slh-dsa-shake-192s-with-shake256", 43),
+    slh_dsa("hash-slh-dsa-shake-192f-with-shake256", 44),
+    slh_dsa("hash-slh-dsa-shake-256s-with-shake256", 45),
+    slh_dsa("hash-slh-dsa-shake-256f-with-shake256", 46),
 ];
 
 impl Algorithm {
@@ -154,8 +159,10 @@ impl Algorithm {
         Self::all().find(|algorithm| algorithm.id == id)
     }
 
-    pub fn is_supported(&self) -> bool {
-        self.kind != Kind::Unsupported
+    /// For the algorithms of `Kind::SlhDsa`.
+    fn slh_dsa(&self) -> Option<Parameters> {
+        let name = self.id.trim_start_matches("hash-").strip_prefix("slh-dsa-")?;
+        Parameters::from_name(name.split("-with-").next()?)
     }
 
     pub fn family(&self) -> Family {
@@ -294,7 +301,8 @@ impl Key {
             Kind::Composite(param, classic, bits) if raw.len() > param.public_key_size() => {
                 classic.check(&raw[param.public_key_size()..], bits)?;
             }
-            Kind::Unsupported => bail!("The signature algorithm '{}' is not supported", algorithm.id),
+            Kind::HashMlDsa(param) if raw.len() == param.public_key_size() => {}
+            Kind::SlhDsa if algorithm.slh_dsa().is_some_and(|parameters| raw.len() == parameters.public_key_size()) => {}
             _ => bail!("Invalid public key"),
         }
         Ok(Self { algorithm, raw: raw.to_vec() })
@@ -338,7 +346,7 @@ impl Key {
                     else { return false };
                 let hash = match self.algorithm.id.rsplit('-').next() {
                     Some("sha256") => sha256(message),
-                    Some("shake256") => shake256(message),
+                    Some("shake256") => shake256(&[message], 64),
                     _ => sha512(message),
                 };
                 let label = self.algorithm.label();
@@ -347,17 +355,27 @@ impl Key {
                 mldsa_verify(param, first, &message, first_key, label.as_bytes()).unwrap_or(false)
                     && classic.verify(&message, second, second_key, true)
             }
-            Kind::Unsupported => false,
+            Kind::HashMlDsa(param) => match param {
+                MlDsa44 => verify_hash::<ml_dsa_44::PublicKey>(message, signature, &self.raw),
+                MlDsa65 => verify_hash::<ml_dsa_65::PublicKey>(message, signature, &self.raw),
+                MlDsa87 => verify_hash::<ml_dsa_87::PublicKey>(message, signature, &self.raw),
+            },
+            Kind::SlhDsa => {
+                let is_prehashed = self.algorithm.id.starts_with("hash-");
+                self.algorithm.slh_dsa().is_some_and(|parameters| parameters.verify(message, signature, &self.raw, is_prehashed))
+            }
         }
     }
 }
 
-fn shake256(message: &[u8]) -> Vec<u8> {
-    let mut hash = vec![0; 64];
-    let mut shake = shake::Shake256::default();
-    shake.update(message);
-    shake.finalize_xof().read(&mut hash);
-    hash
+/// HashML-DSA with SHA-512 and without a context.
+fn verify_hash<K: Verifier + SerDes>(message: &[u8], signature: &[u8], key: &[u8]) -> bool
+where
+    K::ByteArray: for<'a> TryFrom<&'a [u8]>,
+    K::Signature: for<'a> TryFrom<&'a [u8]>,
+{
+    let (Ok(key), Ok(signature)) = (key.try_into(), signature.try_into()) else { return false };
+    K::try_from_bytes(key).is_ok_and(|key| key.hash_verify(&sha512(message), &signature, &[], &pre_hash::SHA2_512))
 }
 
 fn tlv(tag: u8, value: &[u8]) -> Vec<u8> {
@@ -374,7 +392,9 @@ fn tlv(tag: u8, value: &[u8]) -> Vec<u8> {
 /// The `SubjectPublicKeyInfo` of an X.509 certificate.
 pub fn certificate_key(certificate: &[u8]) -> Result<&[u8]> {
     let (0x30, body, []) = der::read(certificate)? else { bail!("Invalid certificate") };
-    let (0x30, mut fields, _) = der::read(body)? else { bail!("Invalid certificate") };
+    let (0x30, mut fields, rest) = der::read(body)? else { bail!("Invalid certificate") };
+    let (0x30, _, rest) = der::read(rest)? else { bail!("Invalid certificate") };
+    let (3, _, []) = der::read(rest)? else { bail!("Invalid certificate") };
     if let (0xA0, _, rest) = der::read(fields)? {
         fields = rest;
     }
@@ -386,7 +406,7 @@ pub fn certificate_key(certificate: &[u8]) -> Result<&[u8]> {
         }
         fields = rest;
     }
-    let (_, _, rest) = der::read(fields)?;
+    let (0x30, _, rest) = der::read(fields)? else { bail!("Invalid certificate") };
     Ok(&fields[..fields.len() - rest.len()])
 }
 
