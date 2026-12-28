@@ -81,6 +81,12 @@ impl TrustPolicy {
     /// Reads a policy in its JSON notation.
     pub fn from_json(policy: &Value) -> Result<Self> {
         let text = |value: &Value, key: &str| value.str_at(key).map(ToString::to_string);
+        // A policy with a mistake must not turn into a weaker one.
+        for list in ["certificates", "trustedKeys"] {
+            if policy.get(list).is_some_and(|value| !value.is_array() && !value.is_null()) {
+                bail!("'{list}' is not a list");
+            }
+        }
         Ok(Self {
             certificates: policy.items("certificates")
                 .map(|entry| Certificate { name: text(entry, "name"), data: text(entry, "xml").unwrap_or_default().into_bytes() }).collect(),
@@ -92,11 +98,14 @@ impl TrustPolicy {
                 public_key_pem: text(key, "publicKeyPem"),
                 raw_public_key_hex: text(key, "rawPublicKeyHex"),
             }).collect(),
-            signature_policy: match policy.str_at("signaturePolicy") {
-                None | Some("RequireAllPresentValid") => SignaturePolicy::RequireAllPresentValid,
-                Some("RequireHybrid") => SignaturePolicy::RequireHybrid,
-                Some("RequirePostQuantum") => SignaturePolicy::RequirePostQuantum,
-                Some(other) => bail!("Unknown signature policy '{other}'"),
+            signature_policy: match policy.get("signaturePolicy") {
+                None | Some(Value::Null) => SignaturePolicy::default(),
+                Some(name) => match name.as_str() {
+                    Some("RequireAllPresentValid") => SignaturePolicy::RequireAllPresentValid,
+                    Some("RequireHybrid") => SignaturePolicy::RequireHybrid,
+                    Some("RequirePostQuantum") => SignaturePolicy::RequirePostQuantum,
+                    _ => bail!("Unknown signature policy '{name}'"),
+                },
             },
             allow_final_release_version: policy.bool_at("allowFinalReleaseVersion").unwrap_or(true),
             max_calibration_age_days: policy.num_at("maxCalibrationAgeDays"),
