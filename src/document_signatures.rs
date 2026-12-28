@@ -370,6 +370,9 @@ impl Scheme {
                 if !algorithm.is_valid_public_key(&key) {
                     return Err(invalid_key());
                 }
+                if signature.len() != algorithm.signature_size() {
+                    bail!("An {name} signature cannot have {} bytes.", signature.len());
+                }
                 Ok(algorithm.verify(message, &signature, &key))
             }
         }

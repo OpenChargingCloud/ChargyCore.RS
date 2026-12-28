@@ -15,8 +15,9 @@
 
 use std::fmt::Display;
 
-use vanaheimr_cose::curve::{KEY_TYPE_AKP, KEY_TYPE_EC2, KEY_TYPE_OKP};
-use vanaheimr_cose::CoseKey;
+use metrological_cbor::CborValue;
+use vanaheimr_cose::cbor_bridge::cbor_as_i64;
+use vanaheimr_cose::{decode_lenient, key_label, CoseKey, CoseParseLimits, KEY_TYPE_AKP, KEY_TYPE_EC2, KEY_TYPE_OKP};
 
 use crate::bytes::{from_base64, from_hex, to_hex};
 use crate::crypto::der::{encode_ec_public_key_info, raw_key_material};
@@ -112,7 +113,13 @@ fn decode_text(value: &str, encoding: &str) -> Option<Result<Vec<u8>>> {
 /// secp192r1, secp192k1 and secp224k1. Keys of meters on these curves have no
 /// COSE form.
 fn from_cose_key(cbor: &[u8]) -> std::result::Result<DecodedKey, UnusableKey> {
-    let key = CoseKey::parse_bytes(cbor).map_err(UnusableKey::invalid)?;
+    let mut cbor = decode_lenient(cbor, &CoseParseLimits::DEFAULT).map_err(UnusableKey::invalid)?;
+    if let CborValue::Map(entries) = &mut cbor {
+        // The document states the algorithm, so one that is not registered is
+        // no reason to refuse the key.
+        entries.retain(|(label, value)| cbor_as_i64(label) != Some(key_label::ALGORITHM) || !matches!(value, CborValue::Int(_)));
+    }
+    let key = CoseKey::parse_cbor(&cbor).map_err(UnusableKey::invalid)?;
     let raw = |bytes| DecodedKey { structure: Some("raw".into()), bytes };
     if key.key_type == KEY_TYPE_AKP {
         return key.public_key_bytes().map(raw).map_err(UnusableKey::invalid);
@@ -191,5 +198,59 @@ impl LiveLinkPublicKey {
         let value = entry.str_at("value").filter(|value| !value.is_empty())?;
         let encodings: Vec<String> = entry.items("encodings").map(|step| step.as_str().unwrap_or_default().into()).collect();
         Some(read_public_key(value, &encodings, entry.str_at("algorithm")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const INFO: &str = "3059301306072A8648CE3D020106082A8648CE3D030107034200\
+        04DE3FF5C28F12D79B0273E600113499285A0BCB1DBB31C32FF1618760B58F8B02\
+        7F457EF35A37BC48E0CD96ED806760D0CE42818E04D6DA33F44CCA67055E811D";
+
+    fn read(value: &str, encodings: &str, algorithm: Option<&str>) -> std::result::Result<String, UnusableKey> {
+        read_public_key(value, &encodings.split(' ').filter(|step| !step.is_empty()).map(str::to_string).collect::<Vec<_>>(), algorithm).hex
+    }
+
+    /// A COSE key on P-256 with this encoded `crv`, or without one.
+    fn cose_key(curve: Option<&str>) -> String {
+        let (x, y) = INFO[54..].split_at(64);
+        let (size, curve) = curve.map_or(("A3", String::new()), |curve| ("A4", format!("20{curve}")));
+        format!("{size}0102{curve}215820{x}225820{y}")
+    }
+
+    #[test]
+    fn the_same_key_in_many_forms() {
+        let base64 = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE3j/1wo8S15sCc+YAETSZKFoLyx27McMv8WGHYLWPiwJ/RX7zWje8SODNlu2AZ2DQzkKBjgTW2jP0TMpnBV6BHQ==";
+        let pem = format!("-----BEGIN PUBLIC KEY-----\r\n{}\n{}\n-----END PUBLIC KEY-----\n", &base64[..64], &base64[64..]);
+        for (value, encodings) in [
+            (INFO, ""), (INFO, "SubjectPublicKeyInfo DER hex"), (base64, "SubjectPublicKeyInfo DER base64"),
+            (&base64.replace('+', "-").replace('/', "_").replace('=', ""), "SubjectPublicKeyInfo DER base64url"),
+            (&pem, "SubjectPublicKeyInfo DER base64 PEM"), (&INFO[52..], "ECPoint hex"), (&cose_key(Some("01")), "COSE_Key CBOR hex"),
+        ] {
+            assert_eq!(read(value, encodings, Some("ECDSA-secp256r1")).unwrap(), INFO, "{encodings}");
+        }
+    }
+
+    #[test]
+    fn unusable_keys_have_a_reason() {
+        let status = VerificationResult::UnknownPublicKeyFormat;
+        for (value, encodings, expected) in [
+            // Private use, not registered, and missing.
+            (&*cose_key(Some("3A00010000")), "COSE_Key CBOR hex", (status, NOT_EXPRESSIBLE)),
+            (&cose_key(Some("09")), "COSE_Key CBOR hex", (status, NOT_EXPRESSIBLE)),
+            (&cose_key(None), "COSE_Key CBOR hex", (status, NOT_EXPRESSIBLE)),
+            // An RSA key.
+            ("A1010320", "COSE_Key CBOR hex", (VerificationResult::InvalidPublicKey, DECODING_FAILED)),
+            ("FF", "COSE_Key CBOR hex", (VerificationResult::InvalidPublicKey, DECODING_FAILED)),
+            ("{}", "JWK", (status, UNSUPPORTED)),
+            (&INFO[52..], "ECPoint hex", (status, UNSUPPORTED)),
+            ("not hex", "SubjectPublicKeyInfo DER hex", (VerificationResult::InvalidPublicKey, DECODING_FAILED)),
+            ("a*b", "raw base64", (VerificationResult::InvalidPublicKey, DECODING_FAILED)),
+        ] {
+            let e = read(value, encodings, Some("ECDSA")).unwrap_err();
+            assert_eq!((e.status, e.reason), expected, "{value} {encodings}");
+        }
     }
 }

@@ -45,6 +45,16 @@ impl RawAlgorithm {
         }
     }
 
+    pub const fn signature_size(self) -> usize {
+        match self {
+            Self::Ed25519 => 64,
+            Self::Ed448 => 114,
+            Self::MlDsa44 => 2420,
+            Self::MlDsa65 => 3309,
+            Self::MlDsa87 => 4627,
+        }
+    }
+
     /// Whether the bytes are a public key at all. ML-DSA keys are arbitrary
     /// bytes of the right length.
     pub fn is_valid_public_key(self, public_key: &[u8]) -> bool {
