@@ -38,6 +38,11 @@ impl Software {
         Self { name: name.into(), version: version.into() }
     }
 
+    /// This library.
+    pub fn this() -> Self {
+        Self::new("ChargyCore.RS", crate::VERSION)
+    }
+
     pub(crate) fn read(value: Option<&Value>, name: &str) -> Result<Self> {
         let value = only(value, &["name", "version"], name)?;
         Ok(Self::new(text(value.get("name"), MAX_TEXT, "name")?, text(value.get("version"), MAX_TEXT, "version")?))

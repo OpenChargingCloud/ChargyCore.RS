@@ -15,9 +15,12 @@
 pub mod archive;
 mod cose;
 mod endorsement;
+mod endorsements;
 mod fields;
+mod history;
 mod identity;
 mod log;
+mod long_term;
 mod policy;
 mod quorum;
 mod rfc3161;
@@ -25,12 +28,21 @@ mod rounds;
 mod timestamps;
 
 pub use cose::key_id;
-pub use endorsement::{Endorsement, EndorsementRole, EndorsementStatement, ENDORSEMENT_CONTENT_TYPE, ENDORSEMENT_CONTEXT, MAX_ENDORSEMENT_SIZE};
+pub use endorsement::{
+    ApplicationCheckResult, Endorsement, EndorsementRole, EndorsementStatement, ManifestSignature, ENDORSEMENT_CONTENT_TYPE,
+    ENDORSEMENT_CONTEXT, MAX_ENDORSEMENT_SIZE,
+};
+pub use endorsements::{
+    add_endorsement, create_endorsement, preview_endorsement, ApplicationCheck, EndorsementAssessment, EndorsementInput,
+    EndorsementSignature, ReplayRecord,
+};
+pub use history::HistoricalStatus;
 pub use identity::{
     application_artifact, build_digest, ApplicationIdentity, ApplicationRelease, Software, APPLICATION_IDENTITY_CONTEXT,
     MAX_APPLICATION_ARTIFACTS, MAX_APPLICATION_COMPONENTS,
 };
 
+pub use long_term::{LongTermOptions, LongTermReport, LONG_TERM_REPORT_CONTENT_TYPE};
 pub use policy::{AlgorithmStatus, CryptoAssessment, KeyStatus, PolicyTimeline, Preservation};
 pub use quorum::{TimeAuthority, TimeQuorum};
 pub use rfc3161::{rfc3161_request, Rfc3161Timestamp, TsaCertificate};
