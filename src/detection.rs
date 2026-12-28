@@ -114,7 +114,7 @@ fn detect_text(i18n: &I18n, text: &str, key: Option<KeyFile>, companion: Option<
         return pcdf::parse(i18n, text, companion).into();
     }
     if let Some(data_set) = unquoted(text, "AP;") {
-        return alfen::parse(i18n, &[data_set], &json!({})).into();
+        return alfen::parse_lines(i18n, data_set).into();
     }
     match key {
         Some(KeyFile::Key { lookup, .. }) => return Outcome::PublicKeys(lookup),
