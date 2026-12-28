@@ -15,8 +15,9 @@ use crate::import::{key_id_from_file_name, parse_key_file, trim, KeyFile, Scopes
 use crate::json::{self, json, JsonExt, Value};
 use crate::model::{
     for_each_reading, is_charge_transparency_record, is_public_key, is_public_key_lookup, InputFile, Parsed, Record,
-    SessionCryptoResult, SessionVerificationResult,
+    SessionCryptoResult, SessionOrigin, SessionVerificationResult,
 };
+use crate::meter_keys::{self, Association, EmbeddedProof, KeySource, MeterKeyPolicy};
 use crate::{dcc, live_link, xml, Outcome};
 
 /// The context of a document that is just a link.
@@ -57,7 +58,11 @@ fn unquoted<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
 
 /// Recognizes all files. Calibration certificates are returned separately,
 /// they only accompany records.
-pub(crate) fn detect(i18n: &I18n, files: Vec<InputFile>, scopes: &mut Scopes) -> (Vec<Detected>, Vec<dcc::Certificate>) {
+/// Proofs in records are only collected for a policy that uses them.
+pub(crate) fn detect(i18n: &I18n, files: Vec<InputFile>, scopes: &mut Scopes,
+                     policy: Option<&MeterKeyPolicy>) -> (Vec<Detected>, Vec<dcc::Certificate>) {
+    let proofs = policy.filter(|policy| matches!(policy.source, KeySource::EmbeddedProofs(_)))
+        .map(|policy| policy.requirements.association);
     // All keys first, so that the order of the files does not matter.
     let mut texts = Vec::with_capacity(files.len());
     for file in &files {
@@ -86,7 +91,9 @@ pub(crate) fn detect(i18n: &I18n, files: Vec<InputFile>, scopes: &mut Scopes) ->
         let companion = candidates.filter(|keys| keys.len() == 1).and_then(|keys| keys.first()).cloned();
         let ambiguous_keys = candidates.is_some_and(|keys| keys.len() > 1) && needs_key(&text);
 
-        let mut outcome = detect_text(i18n, &text, key, companion.as_deref());
+        // A text with replacement characters is not what was signed.
+        let proofs = proofs.map(|association| (association, std::str::from_utf8(&file.data).is_ok()));
+        let mut outcome = detect_text(i18n, &text, key, companion.as_deref(), proofs);
         match &mut outcome {
             Outcome::Record(record) => {
                 let source = Arc::new(file.clone());
@@ -103,7 +110,7 @@ pub(crate) fn detect(i18n: &I18n, files: Vec<InputFile>, scopes: &mut Scopes) ->
     (detected, certificates)
 }
 
-fn detect_text(i18n: &I18n, text: &str, key: Option<KeyFile>, companion: Option<&str>) -> Outcome {
+fn detect_text(i18n: &I18n, text: &str, key: Option<KeyFile>, companion: Option<&str>, proofs: Option<(Association, bool)>) -> Outcome {
     if text.starts_with('<') {
         return detect_xml(i18n, text);
     }
@@ -125,7 +132,7 @@ fn detect_text(i18n: &I18n, text: &str, key: Option<KeyFile>, companion: Option<
         None => {}
     }
     if text.starts_with('{') && text.ends_with('}') {
-        return match detect_json(i18n, text) {
+        return match detect_json(i18n, text, proofs) {
             Ok(outcome) => outcome,
             Err(e) => Outcome::Failed(i18n.invalid_format("UnknownOrInvalidJSONChargeTransparencyFormat", e)),
         };
@@ -159,8 +166,12 @@ fn detect_xml(i18n: &I18n, text: &str) -> Outcome {
     }.into()
 }
 
-fn detect_json(i18n: &I18n, text: &str) -> crate::Result<Outcome> {
-    let mut document = json::parse(text)?;
+fn detect_json(i18n: &I18n, text: &str, proofs: Option<(Association, bool)>) -> crate::Result<Outcome> {
+    let mut document = match proofs {
+        None => json::parse(text)?,
+        Some((_, true)) => json::parse_without_duplicate_keys(text)?,
+        Some((_, false)) => crate::error::bail!("The document is not valid UTF-8."),
+    };
     let context = document.get("@context").cloned();
     let starts_with = |prefix: &str| context.as_ref().and_then(Value::as_str).is_some_and(|c| c.starts_with(prefix));
     let has_no_context = context.as_ref().is_none_or(|c| c.as_str() == Some(""));
@@ -170,14 +181,24 @@ fn detect_json(i18n: &I18n, text: &str) -> crate::Result<Outcome> {
         return Ok(Outcome::LiveLink(document));
     }
     if document.str_at("format") == Some("ptb") {
-        return Ok(ptb::parse(i18n, &document).into());
+        let mut parsed = ptb::parse(i18n, &document);
+        if let (Parsed::Record(record), Some((association, _))) = (&mut parsed, proofs) {
+            let sessions = record.json.arr_at("chargingSessions").map_or(&[][..], Vec::as_slice);
+            add_proofs(&mut record.origins, meter_keys::find_proofs(text, &document, sessions, false, association));
+        }
+        return Ok(parsed.into());
     }
     if starts_with(contexts::RECORD) || context.as_ref().and_then(Value::as_array).is_some_and(|c| c.iter().any(|v| v == contexts::RECORD)) {
         if !is_charge_transparency_record(&document) {
             crate::error::bail!("Expected chargingSessions to be an array of objects with string @id. Optional begin and end must be strings.");
         }
+        let sessions = document.arr_at("chargingSessions").map_or(&[][..], Vec::as_slice);
+        let found = proofs.map(|(association, _)| meter_keys::find_proofs(text, &document, sessions, true, association));
         remove_reading_results(&mut document);
-        return Ok(Record::new(document).map_or(Outcome::Unrecognized, Outcome::Record));
+        return Ok(Record::new(document).map_or(Outcome::Unrecognized, |mut record| {
+            add_proofs(&mut record.origins, found.unwrap_or_default());
+            Outcome::Record(record)
+        }));
     }
     if has_no_context && document.str_at("encoding_method") == Some("OCMF") && document.has("signed_values") {
         return Ok(ocpi::parse(i18n, &document).into());
@@ -207,6 +228,12 @@ fn detect_json(i18n: &I18n, text: &str) -> crate::Result<Outcome> {
         return Ok(charge_it::parse(i18n, &document).into());
     }
     Ok(Outcome::Unrecognized)
+}
+
+fn add_proofs(origins: &mut [SessionOrigin], proofs: Vec<Arc<[EmbeddedProof]>>) {
+    for (origin, proofs) in origins.iter_mut().zip(proofs) {
+        origin.proofs = proofs;
+    }
 }
 
 /// A document cannot bring along the outcome of its own verification.

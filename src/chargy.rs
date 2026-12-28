@@ -16,8 +16,9 @@ use crate::i18n::I18n;
 use crate::import::{read_qr_codes, unpack_archives, unpack_pdfs, Scopes};
 use crate::json::Value;
 use crate::merge;
+use crate::meter_keys::MeterKeyPolicy;
 use crate::model::{push, InputFile, Issue, Level, Record, SessionCryptoResult, SessionVerificationResult};
-use crate::verification::{self, DetachedKeys, ValidationRules};
+use crate::verification::{self, DetachedKeys, Trust, ValidationRules};
 use crate::{dcc, live_link};
 
 /// What the files turned out to be.
@@ -51,6 +52,7 @@ pub struct Chargy {
     url_resolver: Option<UrlResolver>,
     ev_public_keys: Vec<DocumentPublicKey>,
     dcc_trust: Option<dcc::TrustPolicy>,
+    meter_key_policy: Option<Arc<MeterKeyPolicy>>,
 }
 
 impl fmt::Debug for Chargy {
@@ -79,6 +81,7 @@ impl Chargy {
             url_resolver: None,
             ev_public_keys: Vec::new(),
             dcc_trust: Some(dcc::TrustPolicy::default()),
+            meter_key_policy: None,
         }
     }
 
@@ -107,6 +110,14 @@ impl Chargy {
         self
     }
 
+    /// Judges whether the keys of the meters are trusted. Fails when the
+    /// policy itself is not valid.
+    pub fn with_meter_key_policy(mut self, policy: MeterKeyPolicy) -> Result<Self> {
+        policy.validate()?;
+        self.meter_key_policy = Some(Arc::new(policy));
+        Ok(self)
+    }
+
     pub fn i18n(&self) -> &I18n {
         &self.i18n
     }
@@ -117,6 +128,10 @@ impl Chargy {
         &self.ev_public_keys
     }
 
+    pub fn meter_key_policy(&self) -> Option<&MeterKeyPolicy> {
+        self.meter_key_policy.as_deref()
+    }
+
     /// Recognizes, unpacks and verifies files that belong together: records,
     /// archives, pictures of QR codes, PDF files and public keys.
     pub fn verify(&self, files: &[InputFile]) -> Outcome {
@@ -124,7 +139,7 @@ impl Chargy {
         let mut scopes = Scopes::new();
         let unpacked = unpack_pdfs(files, &mut scopes);
         let unpacked = read_qr_codes(unpack_archives(unpacked, &mut scopes));
-        let (mut detected, certificates) = detect(&self.i18n, unpacked, &mut scopes);
+        let (mut detected, certificates) = detect(&self.i18n, unpacked, &mut scopes, self.meter_key_policy());
 
         if let Some(resolver) = &self.url_resolver {
             for Detected { outcome, .. } in &mut detected {
@@ -139,25 +154,27 @@ impl Chargy {
         if files.is_empty() || (detected.is_empty() && !certificates.is_empty()) {
             return nothing_found(SessionVerificationResult::NoChargeTransparencyRecordsFound);
         }
-        let trust = self.dcc_trust.clone().map(|mut trust| {
+        let certificate_trust = self.dcc_trust.clone().map(|mut trust| {
             trust.certificates.extend(certificates);
             trust
         });
+        let trust = Trust { certificates: certificate_trust.as_ref(), meter_keys: self.meter_key_policy() };
         if detected.len() == 1 {
             return match detected.remove(0).outcome {
-                Outcome::Record(record) => match verification::verify(self, &record, &DetachedKeys::default(), trust.as_ref()) {
+                Outcome::Record(record) => match verification::verify(self, &record, &DetachedKeys::default(), trust) {
                     Ok(record) => Outcome::Record(record),
                     Err(result) => Outcome::Failed(result),
                 },
                 other => other,
             };
         }
-        self.combine(detected, &mut scopes, trust.as_ref()).map_or_else(|| nothing_found(SessionVerificationResult::InvalidSessionFormat), Outcome::Record)
+        self.combine(detected, &mut scopes, trust)
+            .map_or_else(|| nothing_found(SessionVerificationResult::InvalidSessionFormat), Outcome::Record)
     }
 
     /// Verifies every record for itself, with its own keys and issuers, before
     /// their sessions come together.
-    fn combine(&self, detected: Vec<Detected>, scopes: &mut Scopes, trust: Option<&dcc::TrustPolicy>) -> Option<Record> {
+    fn combine(&self, detected: Vec<Detected>, scopes: &mut Scopes, trust: Trust<'_>) -> Option<Record> {
         let mut merged = merge::empty();
         let mut devices = Devices::default();
         let mut first = true;
@@ -202,12 +219,13 @@ impl Chargy {
 
     /// Verifies a record again, for example with other settings.
     pub fn verify_record(&self, record: &Record) -> std::result::Result<Record, SessionCryptoResult> {
-        verification::verify(self, record, &DetachedKeys::default(), self.dcc_trust.as_ref())
+        let trust = Trust { certificates: self.dcc_trust.as_ref(), meter_keys: self.meter_key_policy() };
+        verification::verify(self, record, &DetachedKeys::default(), trust)
     }
 
     /// The verified meter values of a live link. `None` when it has none.
     pub fn verify_live_link_meter_values(&self, live_link: &Value) -> Option<Record> {
-        verification::verify(self, &live_link::meter_values(&self.i18n, live_link)?, &DetachedKeys::default(), None).ok()
+        verification::verify(self, &live_link::meter_values(&self.i18n, live_link)?, &DetachedKeys::default(), Trust::default()).ok()
     }
 
     /// Explains how a reading was verified: the signed fields and their bytes,

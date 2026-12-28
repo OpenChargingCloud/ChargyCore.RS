@@ -11,6 +11,7 @@ use crate::decimal::Decimal;
 use crate::devices::Devices;
 use crate::error::Result;
 use crate::json::{json, JsonExt, Object, Value};
+use crate::meter_keys::EmbeddedProof;
 use crate::model::{SessionCryptoResult, SessionVerificationResult, VerificationResult};
 
 /// A file as it arrived.
@@ -55,6 +56,8 @@ pub struct SignatureMaterial {
 pub struct SessionOrigin {
     /// The unpacked file the session was read from.
     pub file: Option<Arc<InputFile>>,
+    /// Proofs within the file about the key of the meter.
+    pub(crate) proofs: Arc<[EmbeddedProof]>,
     /// The record that declares keys and issuers for the session. `None` means
     /// the record the session is part of.
     pub document: Option<Arc<Value>>,
