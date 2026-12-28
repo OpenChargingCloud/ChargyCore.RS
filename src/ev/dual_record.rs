@@ -16,7 +16,8 @@ use super::confirmations::match_station_reading;
 use super::signatures::{Authorization, COUNTERSIGNATURES};
 use super::{check_structure, stated, verify_session, Findings, Options, Status};
 use crate::document_signatures::{
-    canonical_object_hash, verify_document, verify_document_with_keys, DocumentPublicKey, DocumentSignaturesResult, DocumentSignaturesStatus,
+    canonical_object_hash, verify_document, verify_document_with_keys, DocumentPublicKey, DocumentSignaturesResult,
+    DocumentSignaturesStatus,
 };
 use crate::error::Result;
 use crate::json::{json, JsonExt, ObjectBuilder, Value};
@@ -52,10 +53,10 @@ fn status_of(result: Option<&Value>) -> Status {
 
 impl<'a> Original<'a> {
     fn verify(record: &'a Record, keys: &[DocumentPublicKey]) -> Result<Self> {
-        let sessions = record.sessions().map(|session| {
+        let sessions = record.verification_copy()?.sessions().map(|session| {
             check_structure(session.json)?;
             let document = session.origin.document.as_deref().unwrap_or(&record.json);
-            Ok(verify_session(session.json, document, session.origin, &options(keys)).map(|(result, _)| result))
+            Ok(verify_session(session.json, document, &mut session.origin.clone(), &options(keys)))
         }).collect::<Result<_>>()?;
         let signatures = if keys.is_empty() { verify_document(&record.json) } else { verify_document_with_keys(&record.json, keys) };
         Ok(Self { record, document: Arc::new(record.json.clone()), signatures, sessions })
@@ -109,7 +110,7 @@ fn candidates(vehicle: &Value, stations: &[&Value]) -> Vec<usize> {
 pub fn reconcile(station: &Record, vehicle: &Record, keys: &[DocumentPublicKey]) -> Result<DualRecord> {
     let of_station = Original::verify(station, keys)?;
     let of_vehicle = Original::verify(vehicle, keys)?;
-    let mut merged = station.clone();
+    let mut merged = station.verification_copy()?;
     merge_declarations(&mut merged.json, &vehicle.json);
     for origin in &mut merged.origins {
         origin.document.get_or_insert_with(|| of_station.document.clone());
@@ -146,10 +147,9 @@ pub fn reconcile(station: &Record, vehicle: &Record, keys: &[DocumentPublicKey])
         Merge { source: &of_vehicle, from: session.json, from_origin: session.origin, target, origin }.all(&mut comparison);
         let document = origin.document.clone().unwrap_or_default();
         let mut status = status.max(status_of(of_station.sessions[found].as_ref()));
-        if let Some((result, scopes)) = verify_session(target, &document, origin, &options(keys)) {
+        if let Some(result) = verify_session(target, &document, origin, &options(keys)) {
             status = status.max(status_of(Some(&result)));
             target["evVerificationResult"] = result;
-            origin.receipt_scopes = scopes;
         }
         comparisons.push(comparison.to_json(target.str_at("@id").unwrap_or_default(), status, true));
     }
@@ -184,6 +184,7 @@ fn merge_declarations(merged: &mut Value, vehicle: &Value) {
         for list in ["electricVehicles", "publicKeys"].into_iter().filter(|list| vehicle.get(list).is_some()) {
             members.entry(list).or_insert_with(|| json!([]));
         }
+        members.entry("chargingSessions").or_insert_with(|| json!([]));
     }
     for list in ["electricVehicles", "publicKeys"] {
         for entry in vehicle.items(list) {
@@ -218,7 +219,8 @@ impl Comparison {
                     let signatures = vehicle_result.map(|result| &result["evConfirmationResults"][index]["signatureVerification"]);
                     let is_proven = signatures.is_some_and(|signatures| {
                         signatures.str_at("status") == Some(DocumentSignaturesStatus::AllValid.as_str())
-                            && signatures.items("assessments").any(|a| a.str_at("authorization") == Some(Authorization::Authorized.as_str()))
+                            && signatures.items("assessments")
+                                .any(|a| a.str_at("authorization") == Some(Authorization::Authorized.as_str()))
                     });
                     let (code, severity) = if is_proven {
                         ("DUAL_CTR_OMITTED_REJECTION", "error")
@@ -311,6 +313,9 @@ impl Merge<'_, '_> {
 
     fn confirmations(&mut self, comparison: &mut Comparison) {
         let all: Vec<&Value> = self.from.items(CONFIRMATIONS).collect();
+        if let (false, Some(target)) = (all.is_empty(), self.target.as_object_mut()) {
+            target.entry(CONFIRMATIONS).or_insert_with(|| json!([]));
+        }
         for (index, confirmation) in all.iter().copied().enumerate() {
             let same_id = |other: &&Value| other.get("@id") == confirmation.get("@id");
             if all[..index].iter().any(same_id) {

@@ -65,7 +65,6 @@ pub(super) fn verify(session: &Session<'_>) -> Value {
 
         let policy = Policy::new(ReceiptKind::ScheduledReading, Party::from_role(request.str_at("issuerRole")), context.clone());
         let check = session.check_single(request, &format!("/scheduledReadingRequests/{index}"), &policy);
-        session.remember(&format!("/scheduledReadingRequests/{index}"), &check);
         if check.signatures.is_invalid() {
             findings.error("SCHEDULED_READING_SIGNATURE_INVALID",
                            format!("Scheduled reading request '{id}' signature verification returned '{}'.", check.signatures.status()));

@@ -78,7 +78,8 @@ fn is_step(change: &Decimal) -> bool {
 fn samples(values: &[Value]) -> Option<Vec<Sample>> {
     let mut samples: Vec<Sample> = Vec::with_capacity(values.len());
     for (index, value) in values.iter().enumerate() {
-        let mut sample = Sample { time: instant(value, "timestamp")?, offset: duration(value, "offset")?, uncertainty: uncertainty(value)?, segment: 0 };
+        let (time, offset) = (instant(value, "timestamp")?, duration(value, "offset")?);
+        let mut sample = Sample { time, offset, uncertainty: uncertainty(value)?, segment: 0 };
         if let Some(previous) = samples.last() {
             if sample.time <= previous.time {
                 return None;
@@ -86,7 +87,8 @@ fn samples(values: &[Value]) -> Option<Vec<Sample>> {
             let before = &values[index - 1];
             let restarted = |key: &str| Some(duration(value, key)? < duration(before, key)?);
             let changed = unexplained_change(before, value)
-                .is_some_and(|change| is_step(&change) || restarted("evSystemUptime") == Some(true) || restarted("peerSystemUptime") == Some(true));
+                .is_some_and(|change| is_step(&change)
+                    || ["evSystemUptime", "peerSystemUptime"].iter().any(|clock| restarted(clock) == Some(true)));
             sample.segment = previous.segment + usize::from(changed || sample.peer_time() <= previous.peer_time());
         }
         samples.push(sample);
@@ -159,7 +161,8 @@ impl<'a> Clock<'a> {
         if before.segment != after.segment {
             return None;
         }
-        let part = after.offset.minus(&before.offset).times(&(time - before.time).into()).divided_by(&(after.time - before.time).into()).ok()?;
+        let change = after.offset.minus(&before.offset).times(&(time - before.time).into());
+        let part = change.divided_by(&(after.time - before.time).into()).ok()?;
         let uncertainty = before.uncertainty.clone().max(after.uncertainty.clone());
         Some((Estimate { offset: before.offset.plus(&part), uncertainty }, before.segment))
     }
@@ -197,7 +200,8 @@ fn verify_series(session: &Session<'_>, series: &Value, values: &[Value], series
     let mut findings = Findings::default();
     let tolerance = duration(series, "tolerance").filter(|tolerance| !tolerance.is_negative());
     if series.get("tolerance").is_some() && tolerance.is_none() {
-        findings.warning("CLOCK_SERIES_INVALID_TOLERANCE", format!("Could not parse metrological tolerance '{}'.", stated(series, "tolerance")));
+        findings.warning("CLOCK_SERIES_INVALID_TOLERANCE",
+                         format!("Could not parse metrological tolerance '{}'.", stated(series, "tolerance")));
     }
     let policy = Policy::new(ReceiptKind::ClockComparison, Party::ElectricVehicle,
                              signature_context(ReceiptKind::ClockComparison, session.json, Some(series)));
@@ -237,7 +241,8 @@ fn verify_series(session: &Session<'_>, series: &Value, values: &[Value], series
                     "toIndex": index,
                     "fromTimestamp": previous["timestamp"],
                     "toTimestamp": sample["timestamp"],
-                    "offsetDelta": duration(sample, "offset").zip(duration(previous, "offset")).map(|(b, a)| milliseconds_text(&b.minus(&a))),
+                    "offsetDelta": duration(sample, "offset").zip(duration(previous, "offset"))
+                        .map(|(b, a)| milliseconds_text(&b.minus(&a))),
                     "uptimeDiscrepancy": change,
                 }));
                 findings.warning("CLOCK_STEP_DETECTED",
@@ -298,8 +303,11 @@ fn verify_series(session: &Session<'_>, series: &Value, values: &[Value], series
 }
 
 /// Recalculates the offset and the round trip from the timestamps of a sample.
-fn check_arithmetic(sample: &Value, time: Option<i64>, offset: Option<&Decimal>, findings: &mut Findings) -> (Option<Decimal>, Option<Decimal>) {
-    let differs = |stated: Option<&Decimal>, computed: &Decimal| stated.is_some_and(|stated| stated.minus(computed).abs() > ARITHMETIC_TOLERANCE.into());
+fn check_arithmetic(sample: &Value, time: Option<i64>, offset: Option<&Decimal>,
+                    findings: &mut Findings) -> (Option<Decimal>, Option<Decimal>) {
+    let differs = |stated: Option<&Decimal>, computed: &Decimal| {
+        stated.is_some_and(|stated| stated.minus(computed).abs() > ARITHMETIC_TOLERANCE.into())
+    };
     let mut mismatch = |source: &str, computed: &Decimal| if let Some(offset) = offset.filter(|offset| differs(Some(offset), computed)) {
         findings.error("CLOCK_OFFSET_ARITHMETIC_MISMATCH", format!(
             "Declared offset ({}) disagrees with {source} ({}).", milliseconds_text(offset), milliseconds_text(computed)));
@@ -315,7 +323,8 @@ fn check_arithmetic(sample: &Value, time: Option<i64>, offset: Option<&Decimal>,
     mismatch("t1..t4 computed offset", &computed);
     if differs(duration(sample, "roundTripDelay").as_ref(), &round_trip) {
         findings.error("CLOCK_RTT_ARITHMETIC_MISMATCH", format!(
-            "Declared RTT ({}) disagrees with t1..t4 computed RTT ({}).", stated(sample, "roundTripDelay"), milliseconds_text(&round_trip)));
+            "Declared RTT ({}) disagrees with t1..t4 computed RTT ({}).",
+            stated(sample, "roundTripDelay"), milliseconds_text(&round_trip)));
     }
     (Some(computed), Some(round_trip))
 }
@@ -340,7 +349,8 @@ fn check_tolerance(sample: &Value, offset: &Decimal, tolerance: &Decimal, findin
     }
     if sample.get("withinTolerance").is_some_and(|claim| *claim != Value::Bool(within)) {
         findings.error("CLOCK_TOLERANCE_CLAIM_MISMATCH", format!(
-            "Sample claims withinTolerance={}, but offset {offset} vs tolerance {tolerance} yields {within}.", stated(sample, "withinTolerance")));
+            "Sample claims withinTolerance={}, but offset {offset} vs tolerance {tolerance} yields {within}.",
+            stated(sample, "withinTolerance")));
     }
     Some(within)
 }

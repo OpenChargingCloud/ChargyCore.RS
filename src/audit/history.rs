@@ -16,6 +16,7 @@ use regex::Regex;
 use crate::bytes::from_base64;
 use crate::error::{bail, Result};
 use crate::formats::reading_status;
+use crate::ev::control_pilot_events;
 use crate::json::{self, json, JsonExt, Value};
 use crate::model::{text_enum, Record, Session, SessionVerificationResult, SignatureMaterial, VerificationResult};
 use crate::time;
@@ -174,17 +175,21 @@ impl<'a> SignatureHistory<'a> {
             for (list, name) in [("evMeasurementResults", "evMeasurements"), ("clockComparisonResults", "clockComparisons")] {
                 for (i, series) in results.items(list).enumerate() {
                     for value in series.items("valueResults") {
-                        self.add_receipt(index, session, format!("/{name}/{i}/values/{}", value["index"]), value);
+                        let path = format!("/{name}/{i}/values/{}", value["index"]);
+                        self.add_receipt(index, session, &path, &path, value);
                     }
                 }
             }
             for (list, name) in [("evConfirmationResults", "evConfirmations"), ("scheduledReadingResults", "scheduledReadingRequests")] {
                 for value in results.items(list) {
-                    self.add_receipt(index, session, format!("/{name}/{}", value["index"]), value);
+                    let path = format!("/{name}/{}", value["index"]);
+                    self.add_receipt(index, session, &path, &path, value);
                 }
             }
-            for (i, value) in results["controlPilotResult"].items("events").enumerate() {
-                self.add_receipt(index, session, format!("/controlPilotResult/events/{i}"), value);
+            let events = results["controlPilotResult"].items("events").zip(control_pilot_events(session.json)).enumerate();
+            for (i, (value, (message, _))) in events {
+                self.add_receipt(index, session, &format!("/controlPilotResult/events/{i}"),
+                                 &format!("/legallyRelevantLogMessages/{message}"), value);
             }
         }
     }
@@ -224,11 +229,13 @@ impl<'a> SignatureHistory<'a> {
         }
     }
 
-    fn add_receipt(&mut self, index: usize, session: Session<'_>, path: String, receipt: &Value) {
+    /// `path` is the one in the report, `pointer` the one in the session.
+    fn add_receipt(&mut self, index: usize, session: Session<'_>, path: &str, pointer: &str, receipt: &Value) {
         let mut assess = |verification: &Value, list: &str, primary: Option<&[HistoricalStatus]>| -> Vec<HistoricalStatus> {
             verification.items("signatures").enumerate().map(|(i, signature)| {
+                let scope = session.origin.receipt_scopes.get(&format!("{pointer}/{list}/{i}"));
                 let path = format!("{path}/{list}/{i}");
-                let Some(scope) = session.origin.receipt_scopes.get(&path) else { return HistoricalStatus::Unproven };
+                let Some(scope) = scope else { return HistoricalStatus::Unproven };
                 self.add(&Claim {
                     session: index, path, role: scope.role, subject: scope.subject.as_deref(), profile: &scope.profile,
                     algorithm: signature.str_at("algorithm").unwrap_or_default(), material: scope.material.as_ref(),

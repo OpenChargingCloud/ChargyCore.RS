@@ -16,7 +16,7 @@ use crate::time::parse_date;
 
 const MILESTONES: [&str; 6] = ["plugIn", "chargingStart", "chargingPaused", "chargingEnd", "unplug", "fault"];
 
-pub(super) fn events(session: &Value) -> impl Iterator<Item = (usize, &Value)> {
+pub(crate) fn events(session: &Value) -> impl Iterator<Item = (usize, &Value)> {
     session.items("legallyRelevantLogMessages").enumerate().filter(|(_, message)| message.str_at("code") == Some("CP_STATE_CHANGED"))
 }
 
@@ -40,10 +40,10 @@ pub(super) fn verify(session: &Session<'_>) -> Value {
         let issuer = Party::from_role(data.str_at("issuerRole"));
         let policy = Policy::new(ReceiptKind::ControlPilot, issuer, context.clone());
         let check = session.check_single(message, &format!("/legallyRelevantLogMessages/{index}"), &policy);
-        session.remember(&format!("/controlPilotResult/events/{}", results.len()), &check);
         if check.signatures.is_invalid() {
             findings.error("CP_EVENT_SIGNATURE_INVALID", format!(
-                "CP_STATE_CHANGED event at '{}' failed signature verification ('{}').", stated(message, "timestamp"), check.signatures.status()));
+                "CP_STATE_CHANGED event at '{}' failed signature verification ('{}').",
+                stated(message, "timestamp"), check.signatures.status()));
         } else if check.signatures.status() == DocumentSignaturesStatus::Unsigned {
             status = status.max(Status::Unsigned);
         }

@@ -13,7 +13,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use super::Findings;
+use super::{Findings, Session};
 use crate::document_signatures::{
     canonical_object_hash, collect_public_keys, key_fingerprint, key_id_generation, matches_key, verify_signature, DocumentPublicKey,
     DocumentSignatureStatus, DocumentSignaturesResult, DocumentSignaturesStatus,
@@ -210,8 +210,6 @@ struct Assessment {
 pub(super) struct SignatureCheck {
     pub result: DocumentSignaturesResult,
     assessments: Vec<Assessment>,
-    /// One for each signature, for a later look at its history.
-    pub scopes: Vec<ReceiptScope>,
 }
 
 impl SignatureCheck {
@@ -251,18 +249,18 @@ pub(super) const COUNTERSIGNATURES: &str = "stationCountersignatures";
 
 /// The signatures of `receipt`, or the countersignatures of the station when
 /// `primary` has the result about the signatures of the vehicle.
-pub(super) fn check_signatures(sources: &Sources<'_>, trusted: Option<&[DocumentPublicKey]>, receipt: &Value, pointer: &str,
-                               policy: &Policy<'_>, primary: Option<&SignatureCheck>) -> SignatureCheck {
+pub(super) fn check_signatures(session: &Session<'_>, receipt: &Value, pointer: &str, policy: &Policy<'_>,
+                               primary: Option<&SignatureCheck>) -> SignatureCheck {
+    let trusted = session.trusted;
     let property = if primary.is_some() { COUNTERSIGNATURES } else { SIGNATURES };
-    let issued = if policy.kind == ReceiptKind::ScheduledReading { "issuedAt" } else { "timestamp" };
     let entries = receipt.arr_at(property).map_or(&[][..], Vec::as_slice);
     let mut check = SignatureCheck {
         result: DocumentSignaturesResult { status: DocumentSignaturesStatus::Unsigned, signatures: Vec::new() },
         assessments: Vec::new(),
-        scopes: Vec::new(),
     };
     for (index, entry) in entries.iter().enumerate() {
-        let source = sources.of(&format!("{pointer}/{property}/{index}"));
+        let pointer = format!("{pointer}/{property}/{index}");
+        let source = session.sources.of(&pointer);
         let id = entry.get("keyId");
         let listed: Vec<&DocumentPublicKey> = source.keys.iter().filter(|key| matches_key(key, id, &source.generation)).collect();
         let pinned: Vec<(usize, &DocumentPublicKey)> = trusted.unwrap_or_default().iter().enumerate().filter(|(_, key)| match &key.id {
@@ -285,7 +283,8 @@ pub(super) fn check_signatures(sources: &Sources<'_>, trusted: Option<&[Document
             Some(primary) if primary.status() != DocumentSignaturesStatus::AllValid =>
                 findings.error("EV_COUNTERSIGNATURE_PRIMARY_INVALID", "The underlying EV signatures could not be verified."),
             Some(primary) if primary.any(Authorization::Unproven) || primary.any(Authorization::Rejected) =>
-                findings.warning("EV_COUNTERSIGNATURE_PRIMARY_UNAUTHORIZED", "EV signing authority for the countersigned receipt is unproven."),
+                findings.warning("EV_COUNTERSIGNATURE_PRIMARY_UNAUTHORIZED",
+                                 "EV signing authority for the countersigned receipt is unproven."),
             _ => {}
         }
 
@@ -331,8 +330,10 @@ pub(super) fn check_signatures(sources: &Sources<'_>, trusted: Option<&[Document
             findings.add(if contradicts { "error" } else { "warning" }, "EV_SIGNATURE_ISSUER_UNBOUND",
                          "No unique trusted key binds this signature to the expected issuer.");
         }
-        if key.is_some_and(|key| !permits(key, party, entry, policy, primary.is_some(), signature.algorithm.as_deref(), signature.key_id.as_deref())) {
-            findings.error("EV_SIGNATURE_KEY_NOT_AUTHORIZED", "The trusted key does not permit this algorithm, role, meter or receipt usage.");
+        let used = (signature.algorithm.as_deref(), signature.key_id.as_deref());
+        if key.is_some_and(|key| !permits(key, party, entry, policy, primary.is_some(), used)) {
+            findings.error("EV_SIGNATURE_KEY_NOT_AUTHORIZED",
+                           "The trusted key does not permit this algorithm, role, meter or receipt usage.");
         }
 
         let authorization = if !is_valid || findings.contain("error") {
@@ -342,9 +343,13 @@ pub(super) fn check_signatures(sources: &Sources<'_>, trusted: Option<&[Document
         } else {
             Authorization::Unproven
         };
-        check.scopes.push(ReceiptScope {
-            profile: policy.kind.to_string(), role: if primary.is_some() { "stationCountersignature" } else { party.as_str() },
-            subject: subject.map(Into::into), timestamp: receipt.str_at(issued).map(Into::into), material: signature.material.clone(),
+        let time = if policy.kind == ReceiptKind::ScheduledReading { "issuedAt" } else { "timestamp" };
+        session.scopes.borrow_mut().insert(pointer, ReceiptScope {
+            profile: policy.kind.to_string(),
+            role: if primary.is_some() { "stationCountersignature" } else { party.as_str() },
+            subject: subject.map(str::to_string),
+            timestamp: receipt.str_at(time).map(str::to_string),
+            material: signature.material.clone(),
         });
         check.assessments.push(Assessment { covered, context_bound, issuer_bound, authorization, findings });
         check.result.signatures.push(signature);
@@ -377,7 +382,7 @@ fn check_coverage(findings: &mut Findings, receipt: &Value, kind: ReceiptKind, p
 }
 
 fn permits(key: &DocumentPublicKey, party: Party, entry: &Value, policy: &Policy<'_>, counter: bool,
-           algorithm: Option<&str>, key_id: Option<&str>) -> bool {
+           (algorithm, key_id): (Option<&str>, Option<&str>)) -> bool {
     let usage = if counter { "countersignEV" } else { policy.kind.key_usage() };
     let curve = algorithm.map(|name| ["-SHA256", "-SHA384", "-SHA512"].iter().find_map(|hash| name.strip_suffix(hash)).unwrap_or(name));
     let claims_role = entry.get("signerRole").is_none_or(|role| {
@@ -385,7 +390,8 @@ fn permits(key: &DocumentPublicKey, party: Party, entry: &Value, policy: &Policy
     });
     let of_meter = counter || (
         policy.meter_id.is_none_or(|meter| key.energy_meter_ids.as_ref().is_none_or(|meters| meters.iter().any(|id| id == meter)))
-        && policy.meter_key_ids.is_none_or(|ids| ids.as_array().is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(key_id.unwrap_or_default()))))
+        && policy.meter_key_ids.is_none_or(|ids| ids.as_array().is_some_and(|ids| ids.iter()
+            .any(|id| id.as_str() == Some(key_id.unwrap_or_default()))))
     );
     party.accepts_role(key.certificate_role.as_deref())
         && key.key_usage.iter().any(|allowed| allowed == usage)

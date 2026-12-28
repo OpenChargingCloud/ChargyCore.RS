@@ -221,20 +221,22 @@ fn exchange_with_a_service() {
     assert!(verify_endorsements(flow!("step2-wrong-package.vepl"), &[]).is_err());
 }
 
+/// Such messages are reported under another path than the one they have.
 #[test]
-fn receipts_of_a_vehicle_are_remembered_with_their_signer() {
-    let file = InputFile::new("vehicle.json", &include_bytes!("../../tests/fixtures/ev/dual-ctr-vehicle.json")[..]);
-    let local = create_report(&[file], &ReportOptions::default()).unwrap();
-    let session = local.record().unwrap().sessions().next().unwrap();
-    let scope = |pointer: &str| session.origin.receipt_scopes.get(pointer).unwrap_or_else(|| panic!("{pointer}"));
-    for (pointer, profile, role) in [
-        ("/evMeasurements/0/values/0/signatures/0", "measurement", "electricVehicle"),
-        ("/evConfirmations/0/signatures/0", "confirmation", "electricVehicle"),
-        ("/evConfirmations/0/stationCountersignatures/0", "confirmation", "stationCountersignature"),
-        ("/scheduledReadingRequests/0/signatures/0", "scheduledReading", "chargingStation"),
-    ] {
-        let scope = scope(pointer);
-        assert_eq!((scope.profile.as_str(), scope.role), (profile, role));
-        assert!(scope.subject.is_some() && scope.timestamp.is_some() && scope.material.is_some());
-    }
+fn the_history_contains_the_messages_of_the_control_pilot() {
+    let mut document = json::parse(include_str!("../../tests/fixtures/ev/dual-ctr-vehicle.json")).unwrap();
+    let session = &mut document["chargingSessions"][0];
+    let signatures = session["evConfirmations"][0]["signatures"].take();
+    session["legallyRelevantLogMessages"] = json!([
+        { "code": "OTHER" }, { "code": "CP_STATE_CHANGED", "data": { "issuerRole": "electricVehicle" }, "signatures": signatures },
+    ]);
+    let file = InputFile::new("vehicle.json", document.to_string());
+    let package = create_package(&[file], &PackageOptions { manifest_key: Some(key(3)), ..PackageOptions::default() }).unwrap();
+    let options = LongTermOptions {
+        evaluated_at: year(2028), policy: testing::timeline(json!([])).as_json().clone(), manifest_key: Some(public(3)),
+        history: Some(json!({ "bindings": [] })), ..LongTermOptions::default()
+    };
+    let report = verify_long_term(&package, &options).unwrap();
+    let of_pilot = report.as_json().items("signatures").find(|row| row["path"] == "/controlPilotResult/events/0/signatures/0").unwrap();
+    assert_eq!(of_pilot["role"], "electricVehicle");
 }

@@ -149,7 +149,8 @@ pub(super) fn verify<'a>(session: &Session<'a>, series: &'a Value, series_index:
     }
     if series.bool_at("independentOfEVSE") != Some(true) {
         findings.warning("EV_MEASUREMENT_NOT_INDEPENDENT", format!(
-            "EV measurement series '{}' is not fully independent of the charging station (independentOfEVSE=false).", stated(series, "name")));
+            "EV measurement series '{}' is not fully independent of the charging station (independentOfEVSE=false).",
+            stated(series, "name")));
     }
 
     let policy = Policy {
@@ -175,12 +176,14 @@ pub(super) fn verify<'a>(session: &Session<'a>, series: &'a Value, series_index:
                            format!("EV measurement value {index} has invalid timestamp '{}'.", stated(entry, "timestamp")));
         } else if time < previous_time {
             findings.warning("EV_VALUE_NON_MONOTONIC_TIMESTAMP",
-                             format!("EV measurement value {index} timestamp '{}' precedes the previous sample.", stated(entry, "timestamp")));
+                             format!("EV measurement value {index} timestamp '{}' precedes the previous sample.",
+                                     stated(entry, "timestamp")));
         }
         previous_time = time.or(previous_time);
 
         let quantity = entry.str_at("value").and_then(Quantity::parse);
-        let increases = check_value(series, entry, index, quantity.as_ref(), &dimension, last.as_ref().filter(|_| counter), counter, &mut findings);
+        let previous = last.as_ref().filter(|_| counter);
+        let increases = check_value(series, entry, index, quantity.as_ref(), &dimension, previous, counter, &mut findings);
         monotonic &= increases;
         if let Some(quantity) = quantity.as_ref().filter(|quantity| dimension.accepts(quantity)) {
             dimension.first.get_or_insert_with(|| quantity.clone());
@@ -234,7 +237,8 @@ fn check_value(series: &Value, entry: &Value, index: usize, quantity: Option<&Qu
                previous: Option<&Quantity>, counter: bool, findings: &mut Findings) -> bool {
     let (name, text) = (stated(series, "name"), stated(entry, "value"));
     let Some(quantity) = quantity else {
-        findings.error("EV_VALUE_INVALID_METROLOGICAL_TEXT", format!("EV measurement value {index} ('{text}') is not valid Metrological Text."));
+        findings.error("EV_VALUE_INVALID_METROLOGICAL_TEXT",
+                       format!("EV measurement value {index} ('{text}') is not valid Metrological Text."));
         return !counter;
     };
     if !dimension.accepts(quantity) {

@@ -129,9 +129,6 @@ fn verify_session(chargy: &Chargy, verifier: &Verifier<'_>, session: &mut Value,
     let document = origin.document.clone();
     let ev_result = ev::verify_session(session, document.as_deref().unwrap_or(verifier.record), origin, &ev::Options {
         public_keys: chargy.ev_public_keys(), energy_balance, certificates,
-    }).map(|(result, scopes)| {
-        origin.receipt_scopes = scopes;
-        result
     });
     session["verificationResult"]["dimensions"] =
         dimensions(session, verifier_status, energy, &verifier.devices.conflicts(), ev_result.as_ref());
