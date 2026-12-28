@@ -131,6 +131,25 @@ pub(crate) fn outdated_algorithms(session: &Value, origin: &SessionOrigin) -> Ve
     algorithms.into_iter().collect()
 }
 
+/// What the status of a reading says about its signature.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum ReadingOutcome {
+    Valid,
+    Invalid,
+    NotEvaluated,
+}
+
+impl ReadingOutcome {
+    pub fn of(status: Option<Reading>) -> Self {
+        use Reading::*;
+        match status {
+            Some(ValidSignature | ValidStartValue | ValidIntermediateValue | ValidStopValue) => Self::Valid,
+            Some(InvalidSignature | InvalidStartValue | InvalidIntermediateValue | InvalidStopValue) => Self::Invalid,
+            _ => Self::NotEvaluated,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Readings {
     valid: usize,
@@ -207,13 +226,12 @@ pub(crate) fn dimensions(session: &Value, status: Session, energy: TotalEnergyPl
             order = sequence;
         }
         for reading in values {
-            use Reading::*;
-            let status = reading_status(reading).unwrap_or(Unvalidated);
-            statuses.insert(status);
-            match status {
-                ValidSignature | ValidStartValue | ValidIntermediateValue | ValidStopValue => readings.valid += 1,
-                InvalidSignature | InvalidStartValue | InvalidIntermediateValue | InvalidStopValue => readings.invalid += 1,
-                _ => readings.not_evaluated += 1,
+            let status = reading_status(reading);
+            statuses.extend(status);
+            match ReadingOutcome::of(status) {
+                ReadingOutcome::Valid => readings.valid += 1,
+                ReadingOutcome::Invalid => readings.invalid += 1,
+                ReadingOutcome::NotEvaluated => readings.not_evaluated += 1,
             }
         }
     }
