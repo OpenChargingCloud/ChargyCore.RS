@@ -324,4 +324,24 @@ mod tests {
         mixed["signedMeterValues"][1] = json!({ "format": "ALFEN" });
         assert_eq!(failed(&mixed).message.unwrap()["en"], "Inconsistent signed meter value format!");
     }
+
+    #[test]
+    fn meter_values_of_alfen() {
+        let status = |second: fn(&str) -> String| {
+            let lines: Vec<&str> = include_str!("../../tests/fixtures/alfen/signed-negative-scale.alfen").lines().collect();
+            let document = json!({
+                "@context": "https://open.charging.cloud/contexts/ocpi-2.1", "@id": "1",
+                "chargePointInfo": { "evseId": "DE*GEF*E1*1", "placeInfo": {
+                    "geoLocation": { "lat": 1, "lon": 2 }, "address": { "street": "s", "zipCode": "z", "town": "t", "country": "c" },
+                } },
+                "chargingStationInfo": {},
+                "signedMeterValues": [{ "format": "ALFEN", "payload": lines[0] }, { "format": "ALFEN", "payload": second(lines[1]) }],
+            });
+            let Parsed::Record(record) = parse(&I18n::new(["en"]), &document) else { panic!("expected a record") };
+            let record = crate::Chargy::new(["en"]).verify_record(&record).unwrap().json;
+            record["chargingSessions"][0]["verificationResult"]["status"].clone()
+        };
+        assert_eq!(status(str::to_string), "ValidSignature");
+        assert_eq!(status(|line| line.replacen("2ZBC", "2ZBD", 1)), "InvalidSignature");
+    }
 }
