@@ -509,7 +509,7 @@ fn verify_reading(context: ReadingContext<'_>, document: &mut Value) -> Checked 
         .with("unitEncoded", text(measurement.get("unitEncoded")))
         .with("scaler", text(measurement.get("scale")))
         .with("value", text(reading.get("value")));
-    Checked { result, material }
+    Checked { material, ..result.into() }.signed_by(document.str_at("serverId"), None)
 }
 
 /// Whether the reading and its description are those the meter signed.

@@ -6,9 +6,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::policy::{is_instant, Association, MeterKeyBinding, Requirements};
+use super::policy::{integer, is_instant, missing, text, times, Association, MeterKeyBinding, Requirements};
 use super::session::{binding_spki, verify_measurements, BoundStatus};
 use crate::bytes::{sha256, to_hex};
+use crate::error::Result;
 use crate::formats::contexts;
 use crate::i18n::I18n;
 use crate::json::{json, JsonExt, Object, Value};
@@ -118,6 +119,29 @@ impl MeterKeySource {
             "spkiSha256": self.spki_sha256, "revokedFrom": self.revoked_from, "measurementTimes": self.measurement_times,
         })
     }
+
+    pub fn from_json(json: &Value) -> Result<Self> {
+        let optional = |name| json.str_at(name).map(Into::into);
+        let instant = |name| if json.has(name) { integer(json, name).map(Some) } else { Ok(None) };
+        Ok(Self {
+            roaming_network_id: text(json, "roamingNetworkId")?,
+            roaming_network_operator_id: text(json, "roamingNetworkOperatorId")?,
+            commit_id: text(json, "commitId")?,
+            revision: u64::try_from(integer(json, "revision")?).map_err(|_| missing("revision"))?,
+            tree_root: text(json, "treeRoot")?,
+            key_statement_digest: text(json, "keyStatementDigest")?,
+            historical_statement_digest: optional("historicalStatementDigest"),
+            attestation_valid_until: instant("attestationValidUntil")?,
+            verified_at: integer(json, "verifiedAt")?,
+            valid_until: integer(json, "validUntil")?,
+            charging_station_id: text(json, "chargingStationId")?,
+            meter_id: text(json, "meterId")?,
+            key_id: text(json, "keyId")?,
+            spki_sha256: optional("spkiSha256"),
+            revoked_from: instant("revokedFrom")?,
+            measurement_times: times(json)?,
+        })
+    }
 }
 
 impl MeterKeyEvidence {
@@ -142,6 +166,24 @@ impl MeterKeyEvidence {
                 "status": document.status.as_str(), "signaturesValid": document.signatures_valid,
                 "sources": document.sources.iter().map(MeterKeySource::to_json).collect::<Value>(),
             })).collect::<Value>(),
+        })
+    }
+
+    /// Reads the evidence of a report.
+    pub fn from_json(json: &Value) -> Result<Self> {
+        Ok(Self {
+            association: text(json, "association")?.parse()?,
+            evaluated_at: integer(json, "evaluatedAt")?,
+            minimum_operators: usize::try_from(integer(json, "minimumOperators")?).unwrap_or_default(),
+            evse_id: json.str_at("evseId").map(Into::into),
+            meter_serial_number: json.str_at("meterSerialNumber").map(Into::into),
+            documents: json.items("documents").map(|document| Ok(DocumentCheck {
+                document_sha256: text(document, "documentSha256")?,
+                measurement_times: times(document)?,
+                status: text(document, "status")?.parse()?,
+                signatures_valid: document.bool_at("signaturesValid"),
+                sources: document.items("sources").map(MeterKeySource::from_json).collect::<Result<_>>()?,
+            })).collect::<Result<_>>()?,
         })
     }
 }

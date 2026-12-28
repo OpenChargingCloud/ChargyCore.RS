@@ -47,3 +47,9 @@ macro_rules! bail {
     ($($arg:tt)*) => { return Err($crate::error::Error::new(format!($($arg)*))) };
 }
 pub(crate) use bail;
+
+/// Returns early with an [`Error`] unless a condition holds.
+macro_rules! ensure {
+    ($condition:expr, $($arg:tt)*) => { if !$condition { $crate::error::bail!($($arg)*) } };
+}
+pub(crate) use ensure;

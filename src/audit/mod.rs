@@ -14,6 +14,7 @@
 
 pub mod archive;
 mod cose;
+mod decisions;
 mod endorsement;
 mod endorsements;
 mod fields;
@@ -21,30 +22,42 @@ mod history;
 mod identity;
 mod log;
 mod long_term;
+mod package;
 mod policy;
 mod quorum;
+mod report;
 mod rfc3161;
 mod rounds;
+#[cfg(test)]
+mod tests;
 mod timestamps;
 
 pub use cose::key_id;
+pub use decisions::decision_log;
 pub use endorsement::{
     ApplicationCheckResult, Endorsement, EndorsementRole, EndorsementStatement, ManifestSignature, ENDORSEMENT_CONTENT_TYPE,
     ENDORSEMENT_CONTEXT, MAX_ENDORSEMENT_SIZE,
 };
 pub use endorsements::{
-    add_endorsement, create_endorsement, preview_endorsement, ApplicationCheck, EndorsementAssessment, EndorsementInput,
-    EndorsementSignature, ReplayRecord,
+    add_endorsement, create_endorsement, preview_endorsement, verify_endorsements, ApplicationCheck, EndorsementAssessment,
+    EndorsementInput, EndorsementSignature, ReplayRecord,
 };
 pub use history::HistoricalStatus;
 pub use identity::{
     application_artifact, build_digest, ApplicationIdentity, ApplicationRelease, Software, APPLICATION_IDENTITY_CONTEXT,
     MAX_APPLICATION_ARTIFACTS, MAX_APPLICATION_COMPONENTS,
 };
-
-pub use long_term::{LongTermOptions, LongTermReport, LONG_TERM_REPORT_CONTENT_TYPE};
+pub use long_term::{verify_long_term, LongTermOptions, LongTermReport, LONG_TERM_REPORT_CONTENT_TYPE};
+pub use package::{
+    create_package, open_package, report_differences, reproduce_package, EvidencePackage, PackageOptions, PackageTrust, ReplayPolicy,
+    Reproduction, SoftwareEvidence, MANIFEST_CONTENT_TYPE,
+};
 pub use policy::{AlgorithmStatus, CryptoAssessment, KeyStatus, PolicyTimeline, Preservation};
 pub use quorum::{TimeAuthority, TimeQuorum};
+pub use report::{
+    component_inventory, create_report, repeat_report, LocalReport, MeterKeyTrust, ReportOptions, VerificationPolicy, VerificationReport,
+    REPORT_CONTENT_TYPE,
+};
 pub use rfc3161::{rfc3161_request, Rfc3161Timestamp, TsaCertificate};
 pub use rounds::{
     append_time_round, is_extension, original_package, time_round_request, time_targets, ConfirmedTime, TimeRoundRequest, TimeTarget,

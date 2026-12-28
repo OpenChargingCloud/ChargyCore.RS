@@ -7,7 +7,7 @@
 //! Verification of the signatures found in charge transparency records.
 //!
 //! COSE.RS verifies the current curves. The 192 and 224 bit curves of old
-//! meters are not part of COSE, so [`weierstrass`] verifies those.
+//! meters are not part of COSE, so `weierstrass` verifies those.
 
 pub(crate) mod composite;
 pub mod der;

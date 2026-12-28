@@ -38,7 +38,7 @@ use crate::i18n::I18n;
 use crate::json::{json, JsonExt, ObjectBuilder, Value};
 use crate::model::{
     CryptoResult, Issue, Level, Parsed, Record, SessionCryptoResult, SessionOrigin, SessionVerificationResult,
-    SignatureMaterial, VerificationResult,
+    SignatureMaterial, SignedScope, VerificationResult,
 };
 
 /// The `@context` of a charging session.
@@ -113,11 +113,20 @@ pub(crate) struct ReadingContext<'a> {
 pub(crate) struct Checked {
     pub result: CryptoResult,
     pub material: Option<SignatureMaterial>,
+    pub scope: Option<SignedScope>,
 }
 
 impl From<CryptoResult> for Checked {
     fn from(result: CryptoResult) -> Self {
-        Self { result, material: None }
+        Self { result, material: None, scope: None }
+    }
+}
+
+impl Checked {
+    /// The meter, and the time in Unix milliseconds, that a valid signature covers.
+    pub fn signed_by(mut self, meter: Option<&str>, at: Option<i64>) -> Self {
+        self.scope = self.material.is_some().then(|| SignedScope { subject: meter.unwrap_or_default().into(), at });
+        self
     }
 }
 
@@ -176,6 +185,9 @@ pub(crate) fn verify_series(session: &mut Value, origin: &mut SessionOrigin, rel
         session["measurements"][measurement]["values"][index]["result"] = checked.result.to_json();
         if let Some(material) = checked.material {
             origin.reading_signatures.insert((measurement, index), material);
+        }
+        if let Some(scope) = checked.scope {
+            origin.reading_scopes.insert((measurement, index), scope);
         }
     }
 }
@@ -248,7 +260,7 @@ impl Verifier<'_> {
                 result.status = VerificationResult::ValidSignature;
                 let material = SignatureMaterial::new(signed.profile, ecdsa_profile(signed.curve.as_str()),
                                                       &crate::bytes::from_hex(&hex).unwrap_or_default(), signed.message);
-                Checked { result, material: Some(material) }
+                Checked { result, material: Some(material), scope: None }
             }
         }
     }
@@ -444,5 +456,32 @@ pub(crate) mod testing {
     /// The status of every reading of the first series.
     pub fn statuses(record: &Record) -> Vec<VerificationResult> {
         session(record)["measurements"][0].items("values").filter_map(reading_status).collect()
+    }
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use crate::time::parse_date;
+    use crate::{Chargy, InputFile, Outcome};
+
+    #[test]
+    fn signatures_tell_which_meter_they_belong_to() {
+        let signs_time = [
+            (&include_bytes!("../../tests/fixtures/chargeIT/bsm/bsm-ws36a-good.json")[..], true),
+            (include_bytes!("../../tests/fixtures/EDL40/isa-edl-40p-ok.xml"), false),
+            (include_bytes!("../../tests/fixtures/Mennekes/test1.xml"), false),
+            (include_bytes!("../../tests/fixtures/PCDF/pcdf-valid-session-01.pcdf"), false),
+        ];
+        for (data, signs_time) in signs_time {
+            let Outcome::Record(record) = Chargy::new(["en"]).verify(&[InputFile::new("file", data)]) else { panic!("no record") };
+            let session = record.sessions().next().unwrap();
+            assert!(!session.origin.reading_scopes.is_empty());
+            for ((series, reading), scope) in &session.origin.reading_scopes {
+                let series = &session.json["measurements"][series];
+                assert_eq!(series["energyMeterId"], scope.subject.as_str());
+                let time = parse_date(series["values"][reading]["timestamp"].as_str().unwrap());
+                assert_eq!(scope.at, time.filter(|_| signs_time));
+            }
+        }
     }
 }

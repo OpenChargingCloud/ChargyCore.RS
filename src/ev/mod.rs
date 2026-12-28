@@ -22,6 +22,7 @@ mod scheduled;
 mod signatures;
 pub mod uncertainty;
 
+pub(crate) use control_pilot::events as control_pilot_events;
 pub use signatures::{signature_context, ReceiptKind};
 
 use std::cell::RefCell;

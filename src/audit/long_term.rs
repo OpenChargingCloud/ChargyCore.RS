@@ -14,13 +14,13 @@ use vanaheimr_cose::{CoseKey, CoseSign1};
 use crate::error::{bail, Error, Result};
 use crate::import::MAX_DECOMPRESSED_BYTES;
 use crate::json::{self, json, JsonExt, Value};
-use crate::model::Record;
 use crate::time;
 
 use super::endorsement::ENDORSEMENT_CONTENT_TYPE;
 use super::fields::is_instant;
 use super::history::{HistoricalStatus, SignatureHistory};
 use super::log::StoredEndorsement;
+use super::package::{replay, PackageTrust, ReplayPolicy};
 use super::policy::{PolicyTimeline, Preservation};
 use super::quorum::{verify_time_rounds, TimeQuorum};
 use super::rounds::TimeArchive;
@@ -45,6 +45,8 @@ pub struct LongTermOptions {
     pub manifest_key: Option<CoseKey>,
     pub report_key: Option<CoseKey>,
     pub allow_unsigned: bool,
+    /// The policy by which the verification of the package is repeated.
+    pub verification: ReplayPolicy,
     /// `{ bindings: [{ profile, role, subject, keyId, validFrom, validUntil }] }`:
     /// which signer had which key and when.
     pub history: Option<Value>,
@@ -53,20 +55,6 @@ pub struct LongTermOptions {
     /// The digest of an archive seen before, to notice when later entries were
     /// removed from it.
     pub expected_archive_sha512: Option<String>,
-}
-
-/// The verification of a package, repeated in this process.
-#[derive(Debug)]
-pub(crate) struct Replay {
-    /// The report in the package.
-    pub original_report: Value,
-    /// The report of the repeated verification.
-    pub actual_report: Value,
-    pub reproduced: bool,
-    pub report_matches: bool,
-    pub policy_matches: bool,
-    /// With the origins of its sessions.
-    pub record: Record,
 }
 
 /// An assessment made in this process. It cannot be created from a document,
@@ -95,12 +83,9 @@ impl LongTermReport {
     }
 }
 
-/// `replay` receives the original package and repeats its verification with the
-/// keys of the reader. It must fail when the package is signed by someone else.
-// Becomes public together with the evidence package, which provides `replay`.
-#[allow(dead_code)]
-pub(crate) fn verify_long_term(bytes: &[u8], options: &LongTermOptions,
-                               replay: impl FnOnce(&[u8]) -> Result<Replay>) -> Result<LongTermReport> {
+/// Checks the time evidence of an archive, repeats the verification of its
+/// package and judges all signatures from today.
+pub fn verify_long_term(bytes: &[u8], options: &LongTermOptions) -> Result<LongTermReport> {
     let now = options.evaluated_at;
     if !is_instant(now) || bytes.len() > MAX_DECOMPRESSED_BYTES {
         bail!("Invalid evaluation time or archive size");
@@ -156,11 +141,14 @@ pub(crate) fn verify_long_term(bytes: &[u8], options: &LongTermOptions,
     let mut history = options.history.as_ref().map(|history| SignatureHistory::new(history, &timeline, now, proven)).transpose()?;
 
     let package = archive.serial.package();
-    let replay = replay(package)?;
+    let trust = PackageTrust {
+        manifest_key: options.manifest_key.clone(), report_key: options.report_key.clone(), allow_unsigned: options.allow_unsigned,
+    };
+    let (replay, record) = replay(package, &trust, &options.verification)?;
     if let Some(history) = &mut history {
-        history.collect(&replay.record);
+        history.collect(&record.unwrap_or_default());
     }
-    let (measurements, unassessed) = assess_measurements(&replay.actual_report, &timeline, now, proven, history.as_ref());
+    let (measurements, unassessed) = assess_measurements(replay.actual_report.as_json(), &timeline, now, proven, history.as_ref());
     let sha256 = |value: &Value| Digest::Sha256.hex(json::canonical(value).as_bytes());
     let version = match (&history, &evidence, &manifest) {
         (None, ..) => 1,
@@ -172,8 +160,9 @@ pub(crate) fn verify_long_term(bytes: &[u8], options: &LongTermOptions,
         "@context": format!("{CONTEXT}v{version}"), "evaluatedAt": now, "archiveSha512": archive_sha512,
         "packageSha512": Digest::Sha512.hex(package),
         "policy": timeline.as_json(), "policySha256": sha256(timeline.as_json()),
-        "originalReportSha256": sha256(&replay.original_report), "replayReportSha256": sha256(&replay.actual_report),
-        "reproduced": replay.reproduced, "reportMatches": replay.report_matches, "policyMatches": replay.policy_matches,
+        "originalReportSha256": replay.original_report.sha256(), "replayReportSha256": replay.actual_report.sha256(),
+        "reproduced": replay.record().is_reproduced(), "reportMatches": replay.record().report_matches(),
+        "policyMatches": replay.record().policy_matches(),
         "timestamps": timestamps.into_iter().map(|stamp| stamp.json).collect::<Vec<_>>(), "firstProvenAt": proven,
         "preservation": preservation.as_str(), "manifest": manifest, "reportSignature": report_signature,
         "measurements": measurements, "unassessedReadings": unassessed,
@@ -337,7 +326,11 @@ mod tests {
     use crate::audit::endorsements::{add_endorsement, create_endorsement, EndorsementInput};
     use crate::audit::quorum::TimeAuthority;
     use crate::audit::testing::{key, package, public, timeline, year};
-    use crate::audit::{append_time_round, append_timestamp, time_round_request, timestamp_request, EndorsementRole};
+    use crate::audit::{
+        append_time_round, append_timestamp, create_package, time_round_request, timestamp_request, EndorsementRole, MeterKeyTrust,
+        PackageOptions, ReportOptions, VerificationPolicy,
+    };
+    use crate::InputFile;
 
     fn stamp(archive: &[u8], hash: Digest, at: i64) -> Vec<u8> {
         append_timestamp(archive, &timestamp_request(archive, hash).unwrap().sign(at, &key(4)).unwrap()).unwrap()
@@ -360,28 +353,8 @@ mod tests {
         }
     }
 
-    /// A report with one OCMF reading of the given time.
-    fn report(timestamp: &str, revoked_from: Option<i64>) -> Value {
-        json!({ "sessions": [{
-            "dimensions": { "keyTrust": "verified", "keyEvidence": { "association": "historical-attestation", "documents": [{
-            "documentSha256": "d", "status": "verified", "measurementTimes": [year(2026)],
-            "sources": [{ "spkiSha256": cose::key_id(&key(6)).unwrap(), "revokedFrom": revoked_from, "commitId": "c" }] }] } },
-            "measurements": [{ "readings": [
-                { "timestamp": timestamp, "ocmf": { "documentSha256": "d", "signatureAlgorithm": "ES384" } },
-                    { "timestamp": timestamp, "ocmf": null }] }],
-        }] })
-    }
-
-    fn verify_with(archive: &[u8], options: &LongTermOptions, report: &Value) -> Result<LongTermReport> {
-        verify_long_term(archive, options, |bytes| {
-            assert_eq!(bytes, package());
-            Ok(Replay { original_report: report.clone(), actual_report: report.clone(), reproduced: true, report_matches: true,
-                        policy_matches: true, record: Record::default() })
-        })
-    }
-
     fn verify(archive: &[u8], options: &LongTermOptions) -> Result<LongTermReport> {
-        verify_with(archive, options, &json!({ "sessions": [] }))
+        verify_long_term(archive, options)
     }
 
     #[test]
@@ -411,7 +384,9 @@ mod tests {
         assert!(verify(&package(), &unsigned(options(year(2028)))).is_err());
         assert!(verify(&package(), &LongTermOptions { allow_unsigned: false, ..unsigned(with_quorum(year(2028))) }).is_err());
         assert!(verify(&package(), &LongTermOptions { history: None, ..with_quorum(year(2028)) }).is_err());
-        let report = verify(&package(), &unsigned(with_quorum(year(2028)))).unwrap();
+        assert!(verify(&package(), &unsigned(with_quorum(year(2028)))).is_err(), "a signature nobody checks");
+        let package = create_package(&[InputFile::new("a.txt", "no record")], &PackageOptions::default()).unwrap();
+        let report = verify(&package, &unsigned(with_quorum(year(2028)))).unwrap();
         assert_eq!((&report.as_json()["manifest"], &report.as_json()["preservation"]), (&Value::Null, &json!("unproven")));
         assert!(report.as_json()["@context"].as_str().unwrap().ends_with("/v4"));
     }
@@ -446,27 +421,33 @@ mod tests {
 
     #[test]
     fn readings_are_judged_at_the_time_of_the_measurement() {
-        let archive = stamp(&package(), Digest::Sha384, year(2027));
-        let status = |archive: &[u8], timestamp, revoked_from| {
-            let report = verify_with(archive, &options(year(2036)), &report(timestamp, revoked_from)).unwrap();
-            assert_eq!(report.as_json()["unassessedReadings"], 1);
-            report.as_json()["measurements"][0]["historicalStatus"].clone()
+        let bindings = json::parse(include_str!("../../tests/fixtures/meter-keys/historical.key-policy.json")).unwrap();
+        let meter = bindings["bindings"][0]["key"].str_at("id").unwrap().to_string();
+        let policy = VerificationPolicy { meter_key_trust: Some(MeterKeyTrust::Bindings(bindings)), ..VerificationPolicy::default() };
+        let file = InputFile::new("a.chargy", &include_bytes!("../../tests/fixtures/meter-keys/historical-session.chargy")[..]);
+        let creation = PackageOptions {
+            report: ReportOptions { policy: policy.clone(), ..ReportOptions::default() }, manifest_key: Some(key(3)),
+            ..PackageOptions::default()
         };
-        let renewed = {
-            let archive = stamp(&archive, Digest::Sha384, year(2036));
-            // The renewal came too late, therefore nothing is proven.
-            assert_eq!(status(&archive, "2026-01-01T00:00:00Z", None), "unproven");
-            archive
+        let package = create_package(&[file], &creation).unwrap();
+        let archive = stamp(&package, Digest::Sha384, year(2027));
+        let judge = |archive: &[u8], verification: ReplayPolicy, revoked_from: Option<i64>| {
+            let keys = json!([{ "keyId": meter, "validFrom": 0, "validUntil": year(2060), "revokedFrom": revoked_from,
+                                "checkedThrough": year(2050) }]);
+            let options = LongTermOptions { policy: timeline(keys).as_json().clone(), verification, ..options(year(2028)) };
+            let report = verify(archive, &options).unwrap().as_json().clone();
+            (report["reproduced"] == true, report["measurements"][0].str_at("historicalStatus").unwrap().to_string())
         };
-        assert_eq!(status(&renewed, "2026-01-01T00:00:00Z", Some(year(2026))), "rejected");
-        assert_eq!(status(&renewed, "2037-01-01T00:00:00Z", None), "chronologyConflict");
-        let status = |timestamp| {
-            let report = verify_with(&archive, &options(year(2028)), &report(timestamp, None)).unwrap();
-            report.as_json()["measurements"][0]["historicalStatus"].clone()
-        };
-        assert_eq!(status("2026-01-01T00:00:00Z"), "supported");
-        assert_eq!(status("2026-01-02T00:00:00Z"), "unproven", "not covered by the evidence");
-        assert_eq!(status("2027-06-01T00:00:00Z"), "chronologyConflict");
+        let status = |revoked_from| judge(&archive, ReplayPolicy::Own(policy.clone()), revoked_from);
+        assert_eq!(status(None), (true, "supported".into()));
+        assert_eq!(status(time::parse_date("2026-06-01T10:00:00Z")), (true, "rejected".into()));
+        assert_eq!(status(Some(year(2027))), (true, "unproven".into()));
+        assert_eq!(status(Some(year(2027) + 1)), (true, "supported".into()));
+        let early = stamp(&package, Digest::Sha384, year(2025));
+        assert_eq!(judge(&early, ReplayPolicy::Own(policy.clone()), None).1, "chronologyConflict");
+
+        assert_eq!(judge(&archive, ReplayPolicy::Approved(policy.sha256().unwrap()), None), (true, "supported".into()));
+        assert_eq!(judge(&archive, ReplayPolicy::default(), None), (false, "unproven".into()), "the reader does not trust the meter");
     }
 
     #[test]

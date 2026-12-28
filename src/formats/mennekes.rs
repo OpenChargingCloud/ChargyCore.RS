@@ -270,7 +270,8 @@ fn verify_reading(verifier: &Verifier<'_>, context: ReadingContext<'_>) -> Check
         Err(rejection) => rejection.of(verifier.i18n, result),
         Ok(key) => {
             result.status = VerificationResult::ValidSignature;
-            Checked { result, material: Some(SignatureMaterial::new("Mennekes", "ECDSA-secp192r1-SHA256", key.as_bytes(), &message)) }
+            let material = SignatureMaterial::new("Mennekes", "ECDSA-secp192r1-SHA256", key.as_bytes(), &message);
+            Checked { material: Some(material), ..result.into() }.signed_by(measurement.str_at("serverId"), None)
         }
     }
 }

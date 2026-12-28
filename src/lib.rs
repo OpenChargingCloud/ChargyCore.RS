@@ -55,6 +55,8 @@ pub use error::{Error, Result};
 pub use merge::merge_records;
 pub use model::{InputFile, Record};
 pub use verification::ValidationRules;
+/// The keys and messages of signatures in COSE form.
+pub use vanaheimr_cose as cose;
 
 /// The version of this library.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

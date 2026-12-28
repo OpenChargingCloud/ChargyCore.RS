@@ -16,7 +16,7 @@ use crate::time::parse_date;
 
 const MILESTONES: [&str; 6] = ["plugIn", "chargingStart", "chargingPaused", "chargingEnd", "unplug", "fault"];
 
-pub(super) fn events(session: &Value) -> impl Iterator<Item = (usize, &Value)> {
+pub(crate) fn events(session: &Value) -> impl Iterator<Item = (usize, &Value)> {
     session.items("legallyRelevantLogMessages").enumerate().filter(|(_, message)| message.str_at("code") == Some("CP_STATE_CHANGED"))
 }
 

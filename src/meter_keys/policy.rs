@@ -180,7 +180,7 @@ impl MeterKeyPolicy {
                 None => 1,
                 Some(_) => usize::try_from(integer(json, "minimumOperators")?).unwrap_or_default(),
             },
-            revocations: json.items("revocations").map(|revocation| Ok(Revocation {
+            revocations: list(json, "revocations", json.has("revocations"))?.map(|revocation| Ok(Revocation {
                 spki_sha256: text(revocation, "spkiSha256")?, effective_at: integer(revocation, "effectiveAt")?,
             })).collect::<Result<_>>()?,
         };
@@ -206,7 +206,7 @@ impl MeterKeyBinding {
                 id_scheme: text(key, "idScheme")?,
                 canonical_id: text(key, "canonicalId")?,
                 value: text(key, "value")?,
-                encodings: key.items("encodings").map(|step| step.as_str().map(Into::into).ok_or_else(|| missing("encodings")))
+                encodings: list(key, "encodings", true)?.map(|step| step.as_str().map(Into::into).ok_or_else(|| missing("encodings")))
                     .collect::<Result<_>>()?,
                 algorithm: text(key, "algorithm")?,
             },
@@ -214,8 +214,7 @@ impl MeterKeyBinding {
                 association: text(e, "association")?.parse()?,
                 verified_at: integer(e, "verifiedAt")?,
                 valid_until: integer(e, "validUntil")?,
-                measurement_times: e.items("measurementTimes").map(|time| whole(time).ok_or_else(|| missing("measurementTimes")))
-                    .collect::<Result<_>>()?,
+                measurement_times: times(e)?,
                 historical_statement_digest: optional(e, "historicalStatementDigest"),
                 attestation_valid_until: e.get("attestationValidUntil").map(|_| integer(e, "attestationValidUntil")).transpose()?,
                 roaming_network_id: text(e, "roamingNetworkId")?,
@@ -229,18 +228,31 @@ impl MeterKeyBinding {
     }
 }
 
-fn missing(name: &str) -> Error {
+pub(super) fn missing(name: &str) -> Error {
     Error::new(format!("Invalid or missing '{name}' in a meter-key policy"))
 }
 
-fn text(owner: &Value, name: &str) -> Result<String> {
+pub(super) fn text(owner: &Value, name: &str) -> Result<String> {
     owner.str_at(name).map(Into::into).ok_or_else(|| missing(name))
+}
+
+/// Something else than a list must not count as an empty one.
+fn list<'v>(owner: &'v Value, name: &str, required: bool) -> Result<impl Iterator<Item = &'v Value>> {
+    if required && !owner.get(name).is_some_and(Value::is_array) {
+        return Err(missing(name));
+    }
+    Ok(owner.items(name))
+}
+
+/// The member `measurementTimes`, which may be missing.
+pub(super) fn times(owner: &Value) -> Result<Vec<i64>> {
+    owner.items("measurementTimes").map(|time| whole(time).ok_or_else(|| missing("measurementTimes"))).collect()
 }
 
 fn whole(value: &Value) -> Option<i64> {
     value.as_i64().or_else(|| value.as_f64().filter(|n| n.fract() == 0.0 && n.abs() < 9e15).map(|n| n as i64))
 }
 
-fn integer(owner: &Value, name: &str) -> Result<i64> {
+pub(super) fn integer(owner: &Value, name: &str) -> Result<i64> {
     owner.get(name).and_then(whole).ok_or_else(|| missing(name))
 }

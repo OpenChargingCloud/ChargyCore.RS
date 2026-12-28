@@ -422,7 +422,7 @@ fn compare(verifier: &Verifier<'_>, context: ReadingContext<'_>, document: &Valu
         .with("hashValue", document["hashValue"].clone())
         .with("publicKey", key)
         .with("signature", data["signature"].clone());
-    Checked { result, material }
+    Checked { material, ..result.into() }.signed_by(data.str_at("hardwareSerial"), None)
 }
 
 pub(crate) fn details(d: &Details<'_>, context: ReadingContext<'_>) -> Result<Value> {
