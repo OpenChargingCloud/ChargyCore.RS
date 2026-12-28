@@ -16,6 +16,7 @@ use crate::json::{json, JsonExt, Value};
 use crate::model::{Issue, Level, Record, SessionCryptoResult, SessionOrigin, SessionVerificationResult, TotalEnergyPlausibility};
 use crate::obis::EnergyDirection;
 use crate::session_checks::{dimensions, outdated_algorithms};
+use crate::meter_keys::{self, MeterKeyPolicy};
 use crate::{dcc, ev, Chargy};
 
 /// Public keys from other files of the same import.
@@ -43,13 +44,21 @@ fn check_structure(record: &Value) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn verify(chargy: &Chargy, original: &Record, detached: &DetachedKeys, dcc_trust: Option<&dcc::TrustPolicy>) -> std::result::Result<Record, SessionCryptoResult> {
-    try_verify(chargy, original, detached, dcc_trust).map_err(|e: Error| {
+/// What the application trusts besides the record. `None` leaves the question open.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Trust<'a> {
+    pub certificates: Option<&'a dcc::TrustPolicy>,
+    pub meter_keys: Option<&'a MeterKeyPolicy>,
+}
+
+pub(crate) fn verify(chargy: &Chargy, original: &Record, detached: &DetachedKeys,
+                     trust: Trust<'_>) -> std::result::Result<Record, SessionCryptoResult> {
+    try_verify(chargy, original, detached, trust).map_err(|e: Error| {
         chargy.i18n().failure(SessionVerificationResult::InvalidSessionFormat, &format!("Exception occured: {e}"))
     })
 }
 
-fn try_verify(chargy: &Chargy, original: &Record, detached: &DetachedKeys, dcc_trust: Option<&dcc::TrustPolicy>) -> Result<Record> {
+fn try_verify(chargy: &Chargy, original: &Record, detached: &DetachedKeys, trust: Trust<'_>) -> Result<Record> {
     let i18n = chargy.i18n();
     check_structure(&original.json)?;
     let mut record = original.verification_copy()?;
@@ -64,7 +73,7 @@ fn try_verify(chargy: &Chargy, original: &Record, detached: &DetachedKeys, dcc_t
     for index in 0..record.origins.len() {
         let mut session = record.json["chargingSessions"][index].take();
         let origin = &mut record.origins[index];
-        let implausible = verify_session(chargy, &verifier, &mut session, origin, detached.ambiguous, dcc_trust);
+        let implausible = verify_session(chargy, &verifier, &mut session, origin, detached.ambiguous, trust);
         record.json["chargingSessions"][index] = session;
         if implausible {
             let level = chargy.validation_rules().total_energy_level();
@@ -77,7 +86,7 @@ fn try_verify(chargy: &Chargy, original: &Record, detached: &DetachedKeys, dcc_t
 
 /// Returns whether the energy of the session is implausible.
 fn verify_session(chargy: &Chargy, verifier: &Verifier<'_>, session: &mut Value, origin: &mut SessionOrigin,
-                  ambiguous_keys: bool, dcc_trust: Option<&dcc::TrustPolicy>) -> bool {
+                  ambiguous_keys: bool, trust: Trust<'_>) -> bool {
     let i18n = chargy.i18n();
     origin.verified_by.clear();
     origin.signature = None;
@@ -109,7 +118,7 @@ fn verify_session(chargy: &Chargy, verifier: &Verifier<'_>, session: &mut Value,
     session["verificationResult"] = result;
 
     let energy_balance = chargy.validation_rules().energy_balance();
-    let certificates = dcc_trust.and_then(|trust| {
+    let certificates = trust.certificates.and_then(|trust| {
         origin.track("dcc");
         dcc::verify_session(session, verifier.record, trust, energy_balance)
     });
@@ -120,6 +129,10 @@ fn verify_session(chargy: &Chargy, verifier: &Verifier<'_>, session: &mut Value,
     });
     session["verificationResult"]["dimensions"] =
         dimensions(session, verifier_status, energy, &verifier.devices.conflicts(), ev_result.as_ref());
+    if let Some(policy) = trust.meter_keys {
+        origin.track("meter-keys");
+        meter_keys::judge(i18n, session, &origin.proofs, policy);
+    }
     if let Some(members) = session.as_object_mut() {
         members.remove("evVerificationResult");
         if let Some(result) = ev_result {
