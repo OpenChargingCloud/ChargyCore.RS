@@ -106,7 +106,7 @@ impl Originals<'_> {
         let reading = measurement.items("values").nth(index).filter(|reading| reading.get("result").is_none())?;
         let document = reading.get("ocmfDocument")?;
         let raw = document.str_at("raw").filter(|raw| !raw.is_empty())?;
-        let key = document.get("publicKey").filter(|key| !key.is_null())?;
+        let key = document.get("publicKey").filter(|key| !key.is_null() && !key.as_array().is_some_and(Vec::is_empty))?;
         let import = self.read(raw, key, document.str_at("publicKeyEncoding"));
         let status = |status: VerificationResult| Some((json!({ "status": status.as_str() }), None));
         let Some(Import { record, documents, .. }) = import.as_ref() else { return status(VerificationResult::InvalidSignature) };

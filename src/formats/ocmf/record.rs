@@ -226,7 +226,7 @@ pub(super) fn build(i18n: &I18n, documents: &[Document], session: &[usize], cont
         return Err(SessionCryptoResult::new(SessionVerificationResult::InvalidSessionFormat));
     };
     pagination(payload).map_err(invalid)?;
-    if payload.arr_at("RD").is_some_and(Vec::is_empty) {
+    if [json!([]), json!("")].iter().any(|empty| field("RD") == Some(empty)) {
         return Err(invalid("Each OCMF data set must have at least one meter reading!"));
     }
 
@@ -235,7 +235,12 @@ pub(super) fn build(i18n: &I18n, documents: &[Document], session: &[usize], cont
         let document = &documents[index];
         // Every document has a number of its own.
         let page = pagination(&document.payload).map_err(invalid)?;
-        let readings = document.payload.arr_at("RD").ok_or_else(|| broken("RD is not iterable"))?;
+        let readings = match document.payload.get("RD") {
+            Some(Value::Array(readings)) => readings.as_slice(),
+            // A text has no readings, but does not make the others unreadable.
+            Some(Value::String(_)) => &[],
+            _ => return Err(broken("RD is not iterable")),
+        };
         for reading in effective_readings(readings) {
             measurements.add(meter_id, &reading, page, (index, document)).map_err(|message| invalid(&message))?;
         }
@@ -322,14 +327,14 @@ pub(super) fn combine(records: &[Value]) -> Value {
         for list in ["chargingTariffs", "chargingStations", "warnings"] {
             let values = distinct(records.iter().flat_map(|record| record.items(list)));
             if values.is_empty() {
-                members.remove(list);
+                members.shift_remove(list);
             } else {
                 members.insert(list.into(), values.into());
             }
         }
         let contracts = distinct(records.iter().filter_map(|record| record.get("contract")));
         if contracts.len() > 1 {
-            members.remove("contract");
+            members.shift_remove("contract");
             members.insert("contracts".into(), contracts.into());
         }
         if let Some(fields) = members.get_mut("ocmf").and_then(Value::as_object_mut) {

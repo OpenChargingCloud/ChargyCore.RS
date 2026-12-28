@@ -16,6 +16,8 @@ mod place;
 mod record;
 mod signature;
 mod tariff;
+#[cfg(test)]
+mod tests;
 mod transactions;
 mod verify;
 
