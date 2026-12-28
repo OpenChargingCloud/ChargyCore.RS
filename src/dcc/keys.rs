@@ -152,6 +152,10 @@ impl Algorithm {
         Self::all().find(|algorithm| algorithm.id == id)
     }
 
+    pub fn is_supported(&self) -> bool {
+        self.kind != Kind::Unsupported
+    }
+
     pub fn family(&self) -> Family {
         match self.kind {
             Kind::Classic(_) => Family::Classic,

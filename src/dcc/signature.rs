@@ -33,6 +33,8 @@ pub enum Failure {
     /// Forged, or signed by someone else.
     NoMatchingKey,
     PolicyNotSatisfied,
+    /// Nobody knows whether the signature is valid.
+    UnsupportedAlgorithm(&'static str),
     Invalid(String),
 }
 
@@ -43,8 +45,15 @@ impl std::fmt::Display for Failure {
             Self::NoEmbeddedKey => "Missing public key within the signature.",
             Self::NoMatchingKey => "No matching verification key or invalid signature.",
             Self::PolicyNotSatisfied => "Signature policy not satisfied.",
+            Self::UnsupportedAlgorithm(id) => return write!(f, "The signature algorithm '{id}' is not supported."),
             Self::Invalid(reason) => reason,
         })
+    }
+}
+
+impl Algorithm {
+    pub fn supported(&'static self) -> Result<(), Failure> {
+        if self.is_supported() { Ok(()) } else { Err(Failure::UnsupportedAlgorithm(self.id)) }
     }
 }
 
@@ -95,8 +104,11 @@ impl From<Failure> for Outcome {
 }
 
 /// Checks every signature with `check`, which returns the algorithm.
-pub fn check_all<T>(signatures: &[T], policy: SignaturePolicy, mut check: impl FnMut(&T, &mut Attempts) -> Result<&'static Algorithm, Failure>)
-    -> Outcome {
+pub fn check_all<T>(
+    signatures: &[T],
+    policy: SignaturePolicy,
+    mut check: impl FnMut(&T, &mut Attempts) -> Result<&'static Algorithm, Failure>,
+) -> Outcome {
     let mut attempts = Attempts(MAX_ATTEMPTS);
     let (mut valid, mut failure) = (Vec::new(), None);
     for signature in signatures {
@@ -127,7 +139,8 @@ pub struct Attempts(usize);
 
 impl Attempts {
     /// The first key that verifies the signature.
-    pub fn first_match<'a>(&mut self, mut keys: impl Iterator<Item = &'a Key>, message: &[u8], signature: &[u8]) -> Result<&'a Key, Failure> {
+    pub fn first_match<'a>(&mut self, mut keys: impl Iterator<Item = &'a Key>, message: &[u8], signature: &[u8])
+        -> Result<&'a Key, Failure> {
         keys.find(|key| {
             let may_try = self.0 > 0;
             self.0 = self.0.saturating_sub(1);
@@ -201,7 +214,10 @@ fn write_canonical<'a>(element: &'a Element, without_signatures: bool, rendered:
 /// signatures excludes all of them, not only the one that is checked.
 fn signed_info(algorithm: &Algorithm, is_shared: bool, payload: &str) -> String {
     let transform = if is_shared {
-        format!("<Transform Algorithm=\"{FILTER}\"><dsig-xpath:XPath xmlns:dsig-xpath=\"{FILTER}\" Filter=\"subtract\">/*/ds:Signature</dsig-xpath:XPath></Transform>")
+        format!(
+            "<Transform Algorithm=\"{FILTER}\"><dsig-xpath:XPath xmlns:dsig-xpath=\"{FILTER}\" Filter=\"subtract\">\
+             /*/ds:Signature</dsig-xpath:XPath></Transform>"
+        )
     } else {
         format!("<Transform Algorithm=\"{DS}enveloped-signature\"></Transform>")
     };
@@ -284,6 +300,7 @@ pub fn verify_xml(xml: &str, keys: Keys<'_>, policy: SignaturePolicy) -> Outcome
             if message != signed_info(algorithm, is_shared, &payload) {
                 return invalid("Invalid reference or digest");
             }
+            algorithm.supported()?;
             let signature = strict_base64(&single(block, DS, "SignatureValue")?.text())?;
             let matched = match keys {
                 Keys::Trusted(keys) => {
