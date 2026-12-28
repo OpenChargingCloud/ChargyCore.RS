@@ -468,9 +468,9 @@ mod scope_tests {
     fn signatures_tell_which_meter_they_belong_to() {
         let signs_time = [
             (&include_bytes!("../../tests/fixtures/chargeIT/bsm/bsm-ws36a-good.json")[..], true),
-            (include_bytes!("../../tests/fixtures/EDL40/isa-edl-40p-ok.xml"), false),
+            (include_bytes!("../../tests/fixtures/edl40/isa-edl-40p-ok.xml"), false),
             (include_bytes!("../../tests/fixtures/Mennekes/test1.xml"), false),
-            (include_bytes!("../../tests/fixtures/PCDF/pcdf-valid-session-01.pcdf"), false),
+            (include_bytes!("../../tests/fixtures/pcdf/pcdf-valid-session-01.pcdf"), false),
         ];
         for (data, signs_time) in signs_time {
             let Outcome::Record(record) = Chargy::new(["en"]).verify(&[InputFile::new("file", data)]) else { panic!("no record") };
