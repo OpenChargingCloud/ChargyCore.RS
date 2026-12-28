@@ -6,6 +6,8 @@
 
 //! Measurements, clocks and confirmations of the electric vehicle.
 
+pub mod quantities;
+
 use crate::document_signatures::DocumentPublicKey;
 use crate::json::Value;
 use crate::model::SessionOrigin;
