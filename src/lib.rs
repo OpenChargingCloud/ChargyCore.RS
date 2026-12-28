@@ -21,6 +21,7 @@
 //! }
 //! ```
 
+pub mod audit;
 pub mod bytes;
 mod chargy;
 pub mod crypto;

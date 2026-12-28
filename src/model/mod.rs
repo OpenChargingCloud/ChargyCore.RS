@@ -6,10 +6,12 @@
 
 //! Charge transparency records and what verifying them found.
 
+mod facts;
 mod public_key;
 mod record;
 mod results;
 
+pub use facts::*;
 pub use public_key::*;
 pub use record::*;
 pub use results::*;
