@@ -199,7 +199,8 @@ fn status(valid: bool) -> SessionVerificationResult {
 pub(super) fn build(i18n: &I18n, documents: &[Document], session: &[usize], container: &Value) -> Result<Value> {
     let invalid = |message: &str| super::invalid(i18n, message);
     let broken = |reason: &str| invalid(&format!("Invalid OCMF data: {reason}"));
-    let payload = &session.first().and_then(|first| documents.get(*first)).ok_or_else(|| broken("Missing first OCMF JSON document"))?.payload;
+    let first = session.first().and_then(|first| documents.get(*first));
+    let payload = &first.ok_or_else(|| broken("Missing first OCMF JSON document"))?.payload;
     let field = |name: &str| payload.get(name);
     let present = |name: &str| field(name).filter(|value| !value.is_null());
     // OCMF 0.1 has other names for some fields.
@@ -283,7 +284,8 @@ pub(super) fn build(i18n: &I18n, documents: &[Document], session: &[usize], cont
         .opt("Connector", place.connector)
         .build();
     let ocmf = [
-        ("formatVersion", field("FV")), ("gatewayInformation", gateway), ("gatewaySerial", field("GS")), ("gatewayVersion", gateway_version),
+        ("formatVersion", field("FV")), ("gatewayInformation", gateway), ("gatewaySerial", field("GS")),
+        ("gatewayVersion", gateway_version),
         ("meterVendor", field("MV")), ("meterModel", field("MM")), ("meterSerial", field("MS")), ("meterFirmware", field("MF")),
         ("tariffText", field("TT")), ("tariffTextInterpretation", interpretation.as_ref()), ("controllerFirmwareVersion", field("CF")),
         ("lossCompensation", field("LC")), ("chargePointIdentificationType", field("CT")), ("chargePointIdentification", field("CI")),

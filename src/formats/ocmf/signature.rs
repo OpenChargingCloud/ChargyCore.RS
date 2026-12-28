@@ -136,14 +136,15 @@ pub(super) fn check(i18n: &I18n, document: &mut Document, Candidate { key, encod
     document.public_key = None;
     document.public_key_encoding = encoding.map(Into::into);
     document.errors.clear();
+    let unsupported = "Verification_UnknownSignatureFormat";
     let fail = |document: &mut Document, status, code: &str, details: String| {
         document.status = status;
         document.errors.push(i18n.error(code, Some(details)));
     };
     let valid = match document.algorithm {
-        None => return fail(document, UnknownSignatureFormat, "Verification_UnknownSignatureFormat", "Unsupported signature algorithm.".into()),
+        None => return fail(document, UnknownSignatureFormat, unsupported, "Unsupported signature algorithm.".into()),
         Some(Algorithm::Ecdsa { name, curve: None, .. }) =>
-            return fail(document, UnknownSignatureFormat, "Verification_UnknownSignatureFormat", format!("Unsupported ECC curve '{name}'!")),
+            return fail(document, UnknownSignatureFormat, unsupported, format!("Unsupported ECC curve '{name}'!")),
         Some(Algorithm::Ecdsa { name, curve: Some(curve), .. }) => {
             document.public_key = Some(key.clone());
             match elliptic_curve_key(name, curve, key, encoding) {

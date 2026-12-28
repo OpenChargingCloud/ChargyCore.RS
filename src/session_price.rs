@@ -159,7 +159,9 @@ fn difference(tariff: &str, rates: &GrossPriceRates) -> Result<Option<(PriceRate
 
 /// Verifies the start document of a session with the key of the binding, also
 /// when the session has no end yet. `now` in Unix milliseconds.
-pub fn verify_price_start(i18n: &I18n, session: &Value, context: &SessionPriceContext, binding: &MeterKeyBinding, now: i64) -> Result<BoundResult> {
+pub fn verify_price_start(i18n: &I18n, session: &Value, context: &SessionPriceContext, binding: &MeterKeyBinding, now: i64)
+    -> Result<BoundResult>
+{
     let is_start = |reading: &Value| reading.get("ocmfDocument").and_then(|document| document.str_at("raw"))
         .is_some_and(|raw| to_hex(&sha256(raw.as_bytes())) == context.start_document_sha256);
     let measurements: Vec<Value> = session.items("measurements").filter_map(|measurement| {

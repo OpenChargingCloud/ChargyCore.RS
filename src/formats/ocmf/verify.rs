@@ -135,5 +135,6 @@ pub(crate) fn same_signed_reading(shown: &Value, signed: &Value) -> bool {
     ["timestamp", "timeSync", "transaction", "transactionType", "pagination", "errorIndex", "errorFlags", "status"].iter()
         .all(|key| shown.get(key).unwrap_or(&Value::Null) == signed.get(key).unwrap_or(&Value::Null))
         && same_decimal(shown.get("value"), signed.get("value"))
-        && (!shown.has("cumulatedLoss") && !signed.has("cumulatedLoss") || same_decimal(shown.get("cumulatedLoss"), signed.get("cumulatedLoss")))
+        && (!shown.has("cumulatedLoss") && !signed.has("cumulatedLoss")
+            || same_decimal(shown.get("cumulatedLoss"), signed.get("cumulatedLoss")))
 }

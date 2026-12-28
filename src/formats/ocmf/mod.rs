@@ -89,7 +89,9 @@ fn finish(i18n: &I18n, import: Result<Import, SessionCryptoResult>) -> Parsed {
     parsed(i18n, record)
 }
 
-fn import_with(i18n: &I18n, texts: &[&str], keys: &[ExternalKey<'_>], container: &Value, exact: bool) -> Result<Import, SessionCryptoResult> {
+fn import_with(i18n: &I18n, texts: &[&str], keys: &[ExternalKey<'_>], container: &Value, exact: bool)
+    -> Result<Import, SessionCryptoResult>
+{
     let values: Vec<(Value, Option<&str>)> = keys.iter().filter_map(|key| Some((key.value?.into(), key.encoding))).collect();
     let candidates: Vec<Candidate<'_>> = values.iter().map(|(key, encoding)| Candidate { key, encoding: *encoding }).collect();
     let mut import = import(i18n, texts, &candidates, container, exact)?;
@@ -101,13 +103,17 @@ fn import_with(i18n: &I18n, texts: &[&str], keys: &[ExternalKey<'_>], container:
     Ok(import)
 }
 
-fn import(i18n: &I18n, texts: &[&str], candidates: &[Candidate<'_>], container: &Value, exact: bool) -> Result<Import, SessionCryptoResult> {
+fn import(i18n: &I18n, texts: &[&str], candidates: &[Candidate<'_>], container: &Value, exact: bool)
+    -> Result<Import, SessionCryptoResult>
+{
     let unreadable = |reason: &str| invalid(i18n, &(i18n.localized("The given OCMF data could not be parsed") + reason));
     if texts.is_empty() {
         return Err(unreadable("!"));
     }
     let mut documents = document::read(&texts.join("\n")).map_err(|e| unreadable(&format!(": {e}")))?;
-    let expansion = documents.iter().fold(0usize, |sum, document| sum.saturating_add(document.raw.len() * document.payload.items("RD").len()));
+    let expansion = documents.iter()
+        .map(|document| document.raw.len().saturating_mul(document.payload.items("RD").len()))
+        .fold(0, usize::saturating_add);
     if expansion > MAX_EXPANSION {
         return Err(unreadable(": Too many meter readings in one document!"));
     }

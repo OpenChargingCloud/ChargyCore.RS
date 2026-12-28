@@ -128,7 +128,8 @@ fn container(i18n: &I18n, document: &Value) -> Parsed {
     for (parent, fields) in [(Some(root), &["meterInfo", "connectorInfo", "chargingCostsInfo"][..]),
                              (costs, &["reservation", "energy", "time", "idle", "flat"])] {
         for field in fields {
-            checks.check(parent.and_then(|parent| parent.get(*field)).is_none_or(Value::is_object), &format!("Invalid OCPI object: {field}"));
+            let valid = parent.and_then(|parent| parent.get(*field)).is_none_or(Value::is_object);
+            checks.check(valid, &format!("Invalid OCPI object: {field}"));
         }
     }
     checks.check(root.str_at("@id").is_some(), "Missing or invalid charge transparency record identification!");
@@ -193,7 +194,8 @@ fn container(i18n: &I18n, document: &Value) -> Parsed {
         for kind in ["reservation", "energy", "time", "idle", "flat"] {
             let Some(cost) = costs.obj_at(kind) else { continue };
             checks.check(cost.num_at("cost").is_some(), &format!("Missing or invalid {kind} cost within the charging costs!"));
-            checks.check(kind == "flat" || cost.str_at("unit").is_some(), &format!("Missing or invalid {kind} unit within the charging costs!"));
+            let has_unit = kind == "flat" || cost.str_at("unit").is_some();
+            checks.check(has_unit, &format!("Missing or invalid {kind} unit within the charging costs!"));
         }
     }
 
@@ -208,7 +210,8 @@ fn container(i18n: &I18n, document: &Value) -> Parsed {
         }
         let evse_id = charge_point.and_then(|charge_point| charge_point.str_at("evseId")).unwrap_or_default();
         match format {
-            Some("https://www.chargeit-mobility.com/contexts/bsm-ws36a-json-v0" | "https://www.chargeit-mobility.com/contexts/bsm-ws36a-json-v1") => {
+            Some("https://www.chargeit-mobility.com/contexts/bsm-ws36a-json-v0"
+                | "https://www.chargeit-mobility.com/contexts/bsm-ws36a-json-v1") => {
                 let software = station.and_then(|station| station.str_at("controllerSoftwareVersion"));
                 return bsm::parse(i18n, record(evse_id, location, address), evse_id, software, values);
             }
@@ -280,7 +283,8 @@ mod tests {
         assert_eq!(session["EVSEId"], "DE*GEF*EVSE*CI*TESTS*2*B*1");
         assert_eq!(session["chargingStation"]["@id"], "DE*GEF*EVSE*CI*TESTS*2*B");
         assert_eq!(session["chargingStation"]["geoLocation"], json!({ "lat": 50.387945, "lng": 10.4304 }));
-        assert_eq!(session["chargingStation"]["address"], json!({ "street": "Biberweg 18", "postalCode": "53111", "city": "Bonn", "country": "" }));
+        assert_eq!(session["chargingStation"]["address"],
+                   json!({ "street": "Biberweg 18", "postalCode": "53111", "city": "Bonn", "country": "" }));
         let payload = crate::json::parse(text.split('|').nth(1).unwrap()).unwrap();
         let meter = &session["EVSE"]["energyMeters"][0];
         assert_eq!((&meter["@id"], &meter["manufacturer"]["name"]), (&payload["MS"], &payload["MV"]));
