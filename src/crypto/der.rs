@@ -4,18 +4,20 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-//! Strict DER decoder for public keys (RFC 5280) and ECDSA signatures (RFC 3279).
+//! Strict DER decoder for public keys (RFC 5280), ECDSA signatures (RFC 3279)
+//! and other structures.
 
 use num_bigint::BigUint;
 use num_traits::Zero;
 
 use crate::error::{bail, Result};
 
-const INTEGER: u8 = 0x02;
-const BIT_STRING: u8 = 0x03;
+pub(crate) const INTEGER: u8 = 0x02;
+pub(crate) const BIT_STRING: u8 = 0x03;
+pub(crate) const OCTET_STRING: u8 = 0x04;
 const NULL: u8 = 0x05;
 const OBJECT_IDENTIFIER: u8 = 0x06;
-const SEQUENCE: u8 = 0x30;
+pub(crate) const SEQUENCE: u8 = 0x30;
 
 /// The integers of an ECDSA signature.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,6 +92,86 @@ pub fn object_identifier(bytes: &[u8]) -> Result<String> {
         }
     }
     Ok(components.iter().map(u64::to_string).collect::<Vec<_>>().join("."))
+}
+
+/// Reads the elements of a structure one after the other. Every method fails
+/// when the next element has another type.
+pub(crate) struct Reader<'a>(&'a [u8]);
+
+impl<'a> Reader<'a> {
+    pub fn new(bytes: &'a [u8]) -> Self {
+        Self(bytes)
+    }
+
+    /// The tag of the next element.
+    pub fn tag(&self) -> Option<u8> {
+        self.0.first().copied()
+    }
+
+    /// Nothing may follow.
+    pub fn done(&self) -> Result<()> {
+        if self.0.is_empty() { Ok(()) } else { bail!("Unexpected ASN.1 DER element.") }
+    }
+
+    /// The content of the next element.
+    pub fn take(&mut self, tag: u8) -> Result<&'a [u8]> {
+        let (actual, content, rest) = read(self.0)?;
+        if actual != tag {
+            bail!("Unexpected ASN.1 DER tag {actual}.");
+        }
+        self.0 = rest;
+        Ok(content)
+    }
+
+    /// The next element including its tag and length.
+    pub fn take_whole(&mut self, tag: u8) -> Result<&'a [u8]> {
+        let before = self.0;
+        self.take(tag)?;
+        Ok(&before[..before.len() - self.0.len()])
+    }
+
+    pub fn group(&mut self, tag: u8) -> Result<Reader<'a>> {
+        self.take(tag).map(Reader)
+    }
+
+    pub fn sequence(&mut self) -> Result<Reader<'a>> {
+        self.group(SEQUENCE)
+    }
+
+    /// The last element, which is a structure.
+    pub fn only(&mut self, tag: u8) -> Result<Reader<'a>> {
+        let inner = self.group(tag)?;
+        self.done()?;
+        Ok(inner)
+    }
+
+    pub fn only_sequence(&mut self) -> Result<Reader<'a>> {
+        self.only(SEQUENCE)
+    }
+
+    pub fn oid(&mut self) -> Result<String> {
+        object_identifier(self.take(OBJECT_IDENTIFIER)?)
+    }
+
+    /// A non-negative integer of at most 6 bytes.
+    pub fn integer(&mut self, tag: u8) -> Result<u64> {
+        match self.take(tag)? {
+            [] | [0x80..=0xff, ..] | [0, 0..=0x7f, ..] => bail!("Invalid ASN.1 DER INTEGER."),
+            bytes if bytes.len() > 6 => bail!("ASN.1 DER INTEGER is too large."),
+            bytes => Ok(bytes.iter().fold(0, |n, b| n << 8 | u64::from(*b))),
+        }
+    }
+
+    /// The object identifier of an AlgorithmIdentifier without parameters.
+    pub fn algorithm(&mut self) -> Result<String> {
+        let mut sequence = self.sequence()?;
+        let oid = sequence.oid()?;
+        if sequence.tag() == Some(NULL) && !sequence.take(NULL)?.is_empty() {
+            bail!("Invalid ASN.1 DER NULL.");
+        }
+        sequence.done()?;
+        Ok(oid)
+    }
 }
 
 pub fn subject_public_key_info(der: &[u8]) -> Result<SubjectPublicKeyInfo> {

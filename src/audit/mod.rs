@@ -17,6 +17,12 @@ mod cose;
 mod endorsement;
 mod fields;
 mod identity;
+mod log;
+mod policy;
+mod quorum;
+mod rfc3161;
+mod rounds;
+mod timestamps;
 
 pub use cose::key_id;
 pub use endorsement::{Endorsement, EndorsementRole, EndorsementStatement, ENDORSEMENT_CONTENT_TYPE, ENDORSEMENT_CONTEXT, MAX_ENDORSEMENT_SIZE};
@@ -24,6 +30,15 @@ pub use identity::{
     application_artifact, build_digest, ApplicationIdentity, ApplicationRelease, Software, APPLICATION_IDENTITY_CONTEXT,
     MAX_APPLICATION_ARTIFACTS, MAX_APPLICATION_COMPONENTS,
 };
+
+pub use policy::{AlgorithmStatus, CryptoAssessment, KeyStatus, PolicyTimeline, Preservation};
+pub use quorum::{TimeAuthority, TimeQuorum};
+pub use rfc3161::{rfc3161_request, Rfc3161Timestamp, TsaCertificate};
+pub use rounds::{
+    append_time_round, is_extension, original_package, time_round_request, time_targets, ConfirmedTime, TimeRoundRequest, TimeTarget,
+    TimeTargetKind, TimeToken, TokenFormat,
+};
+pub use timestamps::{append_timestamp, timestamp_request, TimestampRequest, TIMESTAMP_CONTENT_TYPE, TIMESTAMP_CONTEXT};
 
 use crate::bytes::{sha256, sha384, sha512, to_hex};
 use crate::error::Result;
@@ -82,6 +97,9 @@ pub(crate) fn from_cbor(bytes: &[u8]) -> Result<Value> {
 
 #[cfg(test)]
 pub(crate) mod testing {
+    use super::PolicyTimeline;
+    use crate::json::{json, Value};
+    use crate::time::days_from_civil;
     use vanaheimr_cose::{CoseAlgorithm, CoseCurve, CoseKey, CoseKeyParts};
 
     /// A signing key whose scalar consists of the same byte everywhere.
@@ -90,7 +108,31 @@ pub(crate) mod testing {
         CoseKey::from_private_scalar(CoseCurve::P384, &[byte; 48], parts).unwrap()
     }
 
+    /// A small package, signed with key 3.
+    pub fn package() -> Vec<u8> {
+        include_bytes!("../../tests/fixtures/time/alfen.vep").to_vec()
+    }
+
     pub fn public(byte: u8) -> CoseKey {
         key(byte).public_key().unwrap()
+    }
+    /// Its first instant in Unix milliseconds.
+    pub fn year(year: i64) -> i64 {
+        days_from_civil(year, 1, 1) * 86_400_000
+    }
+
+    /// The keys 3 to 6 and all algorithms are fine, except that ES384 becomes
+    /// deprecated in 2030 and forbidden in 2035.
+    pub fn timeline(more_keys: Value) -> PolicyTimeline {
+        let algorithms = ["ES384", "SHA-256", "SHA-384", "SHA-512", "RSASSA-PKCS1-v1_5-SHA256", "ECDSA-secp256r1-SHA256"].map(|algorithm| {
+            let limit = |limit| (algorithm == "ES384").then(|| year(limit));
+            json!({ "algorithm": algorithm, "validFrom": 0, "deprecatedFrom": limit(2030), "forbiddenFrom": limit(2035) })
+        });
+        let mut keys = more_keys;
+        keys.as_array_mut().unwrap().extend((3..=6).map(|byte| {
+            json!({ "keyId": super::key_id(&key(byte)).unwrap(), "validFrom": 0, "validUntil": year(2060), "revokedFrom": null,
+                    "checkedThrough": year(2050) })
+        }));
+        PolicyTimeline::new(&json!({ "id": "test", "version": 1, "algorithms": algorithms, "keys": keys })).unwrap()
     }
 }

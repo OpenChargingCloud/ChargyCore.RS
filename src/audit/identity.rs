@@ -11,7 +11,7 @@
 use crate::error::{bail, Result};
 use crate::json::{self, compare_utf16, json, JsonExt, Value};
 
-use super::fields::{choice, count, is_lower_hex, is_text, only, optional, record, text, MAX_TEXT};
+use super::fields::{choice, count, is_lower_hex, is_text, only, optional, text, MAX_TEXT};
 use super::Digest;
 use crate::model::text_enum;
 

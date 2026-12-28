@@ -37,11 +37,14 @@ pub(crate) fn is_lower_hex(text: &str, digits: usize) -> bool {
     text.len() == digits && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// Not empty, no white space around it, no control characters, and at most
-/// `max` UTF-16 code units.
+/// Not empty, no white space around it, and at most `max` UTF-16 code units.
+pub(crate) fn is_trimmed(text: &str, max: usize) -> bool {
+    !text.is_empty() && text.encode_utf16().count() <= max && !text.starts_with(is_space) && !text.ends_with(is_space)
+}
+
+/// As [`is_trimmed`], without control characters.
 pub(crate) fn is_text(text: &str, max: usize) -> bool {
-    !text.is_empty() && text.encode_utf16().count() <= max && !text.chars().any(char::is_control)
-        && !text.starts_with(is_space) && !text.ends_with(is_space)
+    is_trimmed(text, max) && !text.chars().any(char::is_control)
 }
 
 /// White space of JavaScript, which includes the byte order mark.
