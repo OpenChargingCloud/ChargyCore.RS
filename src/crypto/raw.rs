@@ -11,6 +11,8 @@ use vanaheimr_cose::eddsa::eddsa_verify;
 use vanaheimr_cose::mldsa::{mldsa_verify, MldsaParam};
 use vanaheimr_cose::CoseCurve;
 
+use super::edwards;
+
 /// Algorithms that sign the message itself instead of a hash of it. Their
 /// signatures are plain bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -40,6 +42,16 @@ impl RawAlgorithm {
             Self::MlDsa44 => 1312,
             Self::MlDsa65 => 1952,
             Self::MlDsa87 => 2592,
+        }
+    }
+
+    /// Whether the bytes are a public key at all. ML-DSA keys are arbitrary
+    /// bytes of the right length.
+    pub fn is_valid_public_key(self, public_key: &[u8]) -> bool {
+        public_key.len() == self.public_key_size() && match self {
+            Self::Ed25519 => edwards::ED25519.contains(public_key),
+            Self::Ed448 => edwards::ED448.contains(public_key),
+            _ => true,
         }
     }
 

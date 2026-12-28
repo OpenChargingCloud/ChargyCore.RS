@@ -6,6 +6,11 @@
 
 //! Live links: documents about a session that is still running.
 
+mod public_keys;
+
+pub use public_keys::{read_public_key, LiveLinkPublicKey, UnusableKey};
+pub(crate) use public_keys::decode_public_key;
+
 use crate::i18n::I18n;
 use crate::json::{JsonExt, Value};
 use crate::model::Record;
