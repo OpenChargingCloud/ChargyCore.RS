@@ -28,7 +28,8 @@ fn pick(source: &Value, keys: &[&str]) -> ObjectBuilder {
 }
 
 /// `None` when there is nothing to check.
-pub fn check_meter_key_signature(station: &Value, evse: &Value, meter: &Value, public_key: &Value, signature: &Value) -> Option<MeterKeySignature> {
+pub fn check_meter_key_signature(station: &Value, evse: &Value, meter: &Value,
+                                 public_key: &Value, signature: &Value) -> Option<MeterKeySignature> {
     if [station, evse, meter, public_key, signature].iter().any(|part| part.is_null()) {
         return None;
     }
@@ -54,7 +55,8 @@ mod tests {
     use super::*;
     use crate::json::json;
 
-    const SIGNER: &str = "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3";
+    const SIGNER: &str = "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea4\
+        6c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3";
     const SIGNATURE: &str = "3045022100a1bf94ef130470df2fbc2c0529171f6e8cc630bc4923a22ac6fa07e5c6da700f\
         02201bb945caaf56ebc9dc6b2ac75ef2413df2f69e2713d3ad67637d21f726ae31d4";
 
@@ -64,7 +66,8 @@ mod tests {
         let station = json!({ "@id": "DE*GEF*S1", "softwareVersion": "1.0", "address": { "city": "Jena" }, "description": { "de": "Säule" },
             "geoLocation": { "lat": 50.0, "lng": 11 }, "other": 1 });
         let evse = json!({ "@id": "DE*GEF*E1", "sockets": [{ "type": "2" }] });
-        let meter = json!({ "@id": "0901454D48", "vendor": "EMH", "model": "eHZ", "firmware": { "version": "2.1", "x": 1 }, "signatureFormat": "f" });
+        let meter = json!({ "@id": "0901454D48", "vendor": "EMH", "model": "eHZ", "firmware": { "version": "2.1", "x": 1 },
+            "signatureFormat": "f" });
         let key = json!({ "algorithm": "secp192r1", "format": "DER", "value": "04AB" });
         let signature = json!({ "signer": "GraphDefined", "timestamp": "2019-03-20T00:00:00Z", "algorithm": "secp256r1", "format": "DER",
             "publicKey": SIGNER, "signature": SIGNATURE });

@@ -130,14 +130,18 @@ fn from_cose_key(cbor: &[u8]) -> std::result::Result<DecodedKey, UnusableKey> {
     }
     let Some(curve) = key.curve() else {
         return Err(UnusableKey::unknown_format(NOT_EXPRESSIBLE, match key.curve_id {
-            None => "The COSE key names no curve (crv). Give the key as a SubjectPublicKeyInfo, which names every curve by its object identifier.".into(),
-            Some(id) if id < LOWEST_REGISTERED_CURVE => format!("crv {id} is a private-use value of the IANA \"COSE Elliptic Curves\" registry, \
+            None => "The COSE key names no curve (crv). Give the key as a SubjectPublicKeyInfo, \
+                which names every curve by its object identifier.".into(),
+            Some(id) if id < LOWEST_REGISTERED_CURVE => format!("crv {id} is a private-use value of \
+                the IANA \"COSE Elliptic Curves\" registry, \
                 which only its author can interpret. Give the key as a SubjectPublicKeyInfo."),
-            Some(id) => format!("crv {id} is not registered in the IANA \"COSE Elliptic Curves\" registry. Give the key as a SubjectPublicKeyInfo."),
+            Some(id) => format!("crv {id} is not registered in the IANA \"COSE Elliptic Curves\" registry. \
+                Give the key as a SubjectPublicKeyInfo."),
         }));
     };
     if curve.key_type() != key.key_type {
-        return Err(UnusableKey::invalid(format!("The curve '{}' does not belong to a COSE key of key type {}.", curve.name(), key.key_type)));
+        return Err(UnusableKey::invalid(format!("The curve '{}' does not belong to a COSE key of key type {}.",
+            curve.name(), key.key_type)));
     }
     let bytes = key.public_key_bytes().map_err(UnusableKey::invalid)?;
     match curve.oid() {
@@ -149,7 +153,8 @@ fn from_cose_key(cbor: &[u8]) -> std::result::Result<DecodedKey, UnusableKey> {
 
 /// The key in the structure its encodings name. The verifiers judge the bytes
 /// of a SubjectPublicKeyInfo, a raw key or an unknown structure themselves.
-pub(crate) fn decode_public_key(value: &str, encodings: &[String], algorithm: Option<&str>) -> std::result::Result<DecodedKey, UnusableKey> {
+pub(crate) fn decode_public_key(value: &str, encodings: &[String], algorithm: Option<&str>)
+    -> std::result::Result<DecodedKey, UnusableKey> {
     let (text, structure) = encodings.split_last().map_or(("", &[][..]), |(text, structure)| (text.as_str(), structure));
     // PEM is base64 with a frame, and the encodings may name both.
     let structure = match structure {

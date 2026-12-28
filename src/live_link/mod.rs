@@ -162,8 +162,10 @@ mod tests {
     /// How many readings have each status, and the codes of the errors.
     fn statuses(live_link: &Value) -> (usize, usize, usize, Vec<String>) {
         let record = Chargy::default().verify_live_link_meter_values(live_link).unwrap();
-        let count = |status| record.sessions().flat_map(|s| s.measurements()).flat_map(|m| m.readings()).filter(|r| r.status() == Some(status)).count();
-        (count(VerificationResult::ValidSignature), count(VerificationResult::InvalidSignature), count(VerificationResult::UnknownPublicKeyFormat),
+        let count = |status| record.sessions().flat_map(|s| s.measurements()).flat_map(|m| m.readings())
+            .filter(|r| r.status() == Some(status)).count();
+        (count(VerificationResult::ValidSignature), count(VerificationResult::InvalidSignature),
+         count(VerificationResult::UnknownPublicKeyFormat),
          record.errors().iter().map(|error| error.str_at("code").unwrap_or_default().to_string()).collect())
     }
 
@@ -198,7 +200,8 @@ mod tests {
         let (by_operator, invalid, ..) = statuses(&changed(|link| meter_key(link)["keyUsage"] = json!(["signCTRs"])));
         assert!(valid > by_operator && by_operator > 0);
         assert_eq!(valid, by_operator + invalid);
-        assert!(Chargy::default().verify_live_link_meter_values(&changed(|link| link["signedMeterValues"]["encodings"] = json!(["base64"]))).is_none());
+        assert!(Chargy::default().verify_live_link_meter_values(&changed(
+            |link| link["signedMeterValues"]["encodings"] = json!(["base64"]))).is_none());
     }
 
     #[test]

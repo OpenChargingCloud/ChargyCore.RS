@@ -45,7 +45,8 @@ pub fn is_live_transport(data: &Value) -> bool {
     known
         && optional(data, "urls", |urls| urls.as_array().is_some_and(|urls| urls.iter().all(is_url)))
         && optional(data, "totp", is_totp_config)
-        && optional(data, "customHeaders", |headers| headers.as_object().is_some_and(|headers| headers.values().all(is_custom_header_value)))
+        && optional(data, "customHeaders", |headers| headers.as_object()
+            .is_some_and(|headers| headers.values().all(is_custom_header_value)))
 }
 
 #[cfg(test)]
@@ -56,8 +57,8 @@ mod tests {
     #[test]
     fn transports() {
         for (valid, transport) in [
-            (true, json!({ "type": "https", "urls": ["https://example.com", { "url": "https://example.com", "priority": 1 }], "refresh": 10 })),
-            (true, json!({ "type": "httpSSE", "customHeaders": { "X-Key": "v", "X-TOTP": { "valueProvider": "TOTP", "parameters": {} } } })),
+            (true, json!({ "type": "https", "urls": ["https://example.com", { "url": "https://b", "priority": 1 }], "refresh": 10 })),
+            (true, json!({ "type": "httpSSE", "customHeaders": { "X-Key": "v", "B": { "valueProvider": "TOTP", "parameters": {} } } })),
             (true, json!({ "type": "websocket", "refresh": "10", "totp": { "sharedSecret": "s", "timeStep": 30 } })),
             (false, json!({ "type": "https", "refresh": "10" })),
             (false, json!({ "type": "ftp" })),

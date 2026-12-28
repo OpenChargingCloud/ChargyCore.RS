@@ -166,7 +166,8 @@ pub fn verify_session_with_meter_key(i18n: &I18n, session: &Value, binding: &Met
     verify_measurements(i18n, session.str_at("EVSEId"), measurements, binding, now)
 }
 
-pub(super) fn verify_measurements(i18n: &I18n, evse_id: Option<&str>, measurements: &[Value], binding: &MeterKeyBinding, now: i64) -> BoundResult {
+pub(super) fn verify_measurements(i18n: &I18n, evse_id: Option<&str>, measurements: &[Value],
+                                  binding: &MeterKeyBinding, now: i64) -> BoundResult {
     let mut result = BoundResult {
         status: BoundStatus::Unsupported, detail: String::new(), signatures_valid: false, signature_count: 0, measurement_count: 0,
         reading_phase: ReadingPhase::Partial, historically_attested: false, record: None,
@@ -235,7 +236,8 @@ fn check(i18n: &I18n, evse_id: Option<&str>, measurements: &[Value], binding: &M
             return (Unsupported, "The signature algorithm does not match the authorized key".into());
         }
         let time = reading.str_at("timestamp").and_then(parse_date);
-        if evidence.association == Association::HistoricalAttestation && time.is_none_or(|time| !evidence.measurement_times.contains(&time)) {
+        if evidence.association == Association::HistoricalAttestation
+            && time.is_none_or(|time| !evidence.measurement_times.contains(&time)) {
             return (IdentityConflict, "The original reading timestamp is outside the explicitly proven historical coverage".into());
         }
         documents.insert(raw);
@@ -279,7 +281,8 @@ pub fn verify_historical_session(i18n: &I18n, session: &Value, bindings: &[Meter
     let mut checks = Vec::new();
     for raw in material(measurements)?.documents {
         let part: Vec<Value> = measurements.iter().filter_map(|measurement| {
-            let values: Vec<&Value> = measurement.items("values").filter(|reading| reading["ocmfDocument"].str_at("raw") == Some(raw)).collect();
+            let values: Vec<&Value> = measurement.items("values")
+                .filter(|reading| reading["ocmfDocument"].str_at("raw") == Some(raw)).collect();
             (!values.is_empty()).then(|| {
                 let mut measurement = measurement.clone();
                 measurement["values"] = json!(values);

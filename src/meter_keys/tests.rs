@@ -35,7 +35,8 @@ fn binding(times: &[i64], operator: &str) -> MeterKeyBinding {
         },
         evidence: BindingEvidence {
             association: Association::HistoricalAttestation, verified_at: NOW, valid_until: NOW + 1000, measurement_times: times.to_vec(),
-            historical_statement_digest: Some("statement".into()), attestation_valid_until: Some(END), roaming_network_id: "CHARGY-POI-DEMO".into(),
+            historical_statement_digest: Some("statement".into()), attestation_valid_until: Some(END),
+            roaming_network_id: "CHARGY-POI-DEMO".into(),
             roaming_network_operator_id: operator.into(), commit_id: "commit".into(), revision: 1, tree_root: "root".into(),
             key_statement_digest: "digest".into(),
         },
@@ -72,12 +73,15 @@ fn mistakes_in_a_policy() {
 fn coverage_of_the_readings() {
     use MeterKeyTrustStatus::*;
     let source = |times: &[i64], operator: &str| MeterKeySource {
-        roaming_network_id: "n".into(), roaming_network_operator_id: operator.into(), commit_id: "c".into(), revision: 1, tree_root: "r".into(),
-        key_statement_digest: "d".into(), historical_statement_digest: None, attestation_valid_until: None, verified_at: 5, valid_until: 20,
+        roaming_network_id: "n".into(), roaming_network_operator_id: operator.into(), commit_id: "c".into(), revision: 1,
+        tree_root: "r".into(), key_statement_digest: "d".into(), historical_statement_digest: None, attestation_valid_until: None,
+        verified_at: 5, valid_until: 20,
         charging_station_id: "s".into(), meter_id: "m".into(), key_id: "k".into(), spki_sha256: Some("a".into()), revoked_from: None,
         measurement_times: times.to_vec(),
     };
-    let check = |quorum, times: &[i64], sources: &[MeterKeySource]| association_failure(Association::HistoricalAttestation, 10, quorum, times, sources);
+    let check = |quorum, times: &[i64], sources: &[MeterKeySource]| {
+        association_failure(Association::HistoricalAttestation, 10, quorum, times, sources)
+    };
     let changed = |change: fn(&mut MeterKeySource)| {
         let mut source = source(&[1, 2], "A");
         change(&mut source);
@@ -147,7 +151,8 @@ fn trusted_and_other_keys() {
     assert_eq!(trust(&record, vec![MeterKeyBinding { signature_method: Some("GDF".into()), ..both() }]), "unsupported");
 
     let mut foreign = both();
-    foreign.key.value = "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3".into();
+    foreign.key.value = "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea4\
+        6c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3".into();
     foreign.key.encodings = ["ECPoint", "hex"].map(Into::into).to_vec();
     // The signatures are valid, but the key is not the one of this meter.
     let found = dimensions(&record, policy(vec![foreign.clone()]));
@@ -330,16 +335,20 @@ fn proofs_belong_to_one_session() {
 
     assert_eq!(checks(&verifier, &record(one.clone(), &wrapper(""))), [rejected.clone()]);
     // The signature of the proof covers its text, not only the numbers in it.
-    assert_eq!(*verifier.seen.lock().unwrap(), [(r#"{"@context":"example","amount":1.50}"#.to_string(), Some(r#"{"n":2.50}"#.to_string()))]);
+    let texts = (r#"{"@context":"example","amount":1.50}"#.to_string(), Some(r#"{"n":2.50}"#.to_string()));
+    assert_eq!(*verifier.seen.lock().unwrap(), [texts]);
     assert_eq!(checks(&verifier, &record(one.clone(), &wrapper(r#","sessionId":"b""#))), [outcome("invalid-evidence", "wrapper-mismatch")]);
-    assert_eq!(checks(&verifier, &record(one.clone(), &wrapper(r#","roamingNetworkId":1"#))), [outcome("invalid-evidence", "wrapper-mismatch")]);
+    assert_eq!(checks(&verifier, &record(one.clone(), &wrapper(r#","roamingNetworkId":1"#))),
+        [outcome("invalid-evidence", "wrapper-mismatch")]);
     assert_eq!(checks(&verifier, &record(two.clone(), &wrapper(""))), [ambiguous.clone(), ambiguous.clone()]);
     assert_eq!(checks(&verifier, &record(two.clone(), &wrapper(r#","sessionId":"b""#))), [json!(["unsupported", []]), rejected.clone()]);
-    assert_eq!(checks(&verifier, &record(json!([session("a"), session("a")]), &wrapper(r#","sessionId":"a""#))), [ambiguous.clone(), ambiguous.clone()]);
+    assert_eq!(checks(&verifier, &record(json!([session("a"), session("a")]), &wrapper(r#","sessionId":"a""#))),
+        [ambiguous.clone(), ambiguous.clone()]);
     assert_eq!(checks(&verifier, &record(one.clone(), r#","publicKeyEvidence":{}"#)), [ambiguous.clone()]);
     assert_eq!(checks(&verifier, &record(two, r#","publicKeyEvidence":[]"#)), [ambiguous.clone(), ambiguous]);
     assert_eq!(checks(&verifier, &record(one.clone(), r#","publicKeyEvidence":["{\"@context\":\"example\"}"]"#)), [rejected]);
-    assert_eq!(checks(&verifier, &record(one.clone(), r#","publicKeyEvidence":[{"@context":"x"}]"#)), [outcome("unsupported", "unknown-context")]);
+    assert_eq!(checks(&verifier, &record(one.clone(), r#","publicKeyEvidence":[{"@context":"x"}]"#)),
+        [outcome("unsupported", "unknown-context")]);
     let mut own = session("a");
     own["publicKeyEvidence"] = json!([{ "@context": "example" }, 1]);
     assert_eq!(checks(&verifier, &record(json!([own]), "")),

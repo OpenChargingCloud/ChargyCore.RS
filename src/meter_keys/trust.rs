@@ -86,7 +86,8 @@ impl MeterKeySource {
     fn new(binding: &MeterKeyBinding, times: Vec<i64>, requirements: &Requirements) -> Self {
         let e = &binding.evidence;
         let spki_sha256 = binding_spki(binding).map(|spki| to_hex(&sha256(&spki)));
-        let revoked_from = requirements.revocations.iter().filter(|r| Some(&r.spki_sha256) == spki_sha256.as_ref()).map(|r| r.effective_at).min();
+        let revoked_from = requirements.revocations.iter().filter(|r| Some(&r.spki_sha256) == spki_sha256.as_ref())
+            .map(|r| r.effective_at).min();
         Self {
             roaming_network_id: e.roaming_network_id.clone(),
             roaming_network_operator_id: e.roaming_network_operator_id.clone(),
@@ -242,11 +243,13 @@ fn signed_documents(session: &Value) -> Option<Vec<SignedDocument<'_>>> {
 
 /// Checks the signed documents again with the keys of the bindings. The keys
 /// in the record never take part.
-pub(super) fn evaluate(i18n: &I18n, session: &Value, requirements: &Requirements, bindings: &[MeterKeyBinding], conflict: bool) -> MeterKeyEvidence {
+pub(super) fn evaluate(i18n: &I18n, session: &Value, requirements: &Requirements,
+                       bindings: &[MeterKeyBinding], conflict: bool) -> MeterKeyEvidence {
     let evse_id = session.str_at("EVSEId");
     let meter = single_meter(session);
     let documents = if session.str_at("@context") == Some(contexts::OCMF) && meter.is_some() { signed_documents(session) } else { None };
-    let bindings: Vec<_> = bindings.iter().filter(|b| Some(b.evse_id.as_str()) == evse_id && Some(b.meter_serial_number.as_str()) == meter).collect();
+    let bindings: Vec<_> = bindings.iter()
+        .filter(|b| Some(b.evse_id.as_str()) == evse_id && Some(b.meter_serial_number.as_str()) == meter).collect();
     MeterKeyEvidence {
         association: requirements.association,
         evaluated_at: requirements.evaluated_at,
@@ -265,7 +268,8 @@ fn check_document(i18n: &I18n, evse_id: Option<&str>, document: SignedDocument<'
     let mut sources = Vec::new();
     let mut selected = None;
     for binding in bindings {
-        let covered: Vec<i64> = times.iter().copied().filter(|time| snapshot || binding.evidence.measurement_times.contains(time)).collect();
+        let covered: Vec<i64> = times.iter().copied()
+            .filter(|time| snapshot || binding.evidence.measurement_times.contains(time)).collect();
         if !covered.is_empty() {
             sources.push(MeterKeySource::new(binding, covered, requirements));
             selected.get_or_insert(*binding);

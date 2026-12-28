@@ -50,7 +50,8 @@ pub(crate) struct Trust<'a> {
     pub meter_keys: Option<&'a MeterKeyPolicy>,
 }
 
-pub(crate) fn verify(chargy: &Chargy, original: &Record, detached: &DetachedKeys, trust: Trust<'_>) -> std::result::Result<Record, SessionCryptoResult> {
+pub(crate) fn verify(chargy: &Chargy, original: &Record, detached: &DetachedKeys,
+                     trust: Trust<'_>) -> std::result::Result<Record, SessionCryptoResult> {
     try_verify(chargy, original, detached, trust).map_err(|e: Error| {
         chargy.i18n().failure(SessionVerificationResult::InvalidSessionFormat, &format!("Exception occured: {e}"))
     })

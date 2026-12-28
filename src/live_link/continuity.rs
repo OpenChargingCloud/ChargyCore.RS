@@ -78,13 +78,15 @@ impl LiveSessionDocument {
         object(&json, "chargingStationOperator")?;
 
         let signatures = json.items("signatures");
-        if signatures.len() == 0 || !signatures.clone().all(|signature| signature["signedData"]["excludedProperties"] == json!(["signatures"])) {
+        if signatures.len() == 0
+            || !signatures.clone().all(|signature| signature["signedData"]["excludedProperties"] == json!(["signatures"])) {
             bail!("The signatures have to cover the complete document");
         }
         let readings = match json.get("signedMeterValues") {
             None => Vec::new(),
             Some(section) if section["encodings"] == json!(["OCMF"]) => section.arr_at("values").and_then(|values|
-                values.iter().map(|value| value.as_str().filter(|raw| raw.starts_with("OCMF|")).map(str::to_string)).collect::<Option<Vec<_>>>())
+                values.iter().map(|value|
+                    value.as_str().filter(|raw| raw.starts_with("OCMF|")).map(str::to_string)).collect::<Option<Vec<_>>>())
                 .ok_or_else(|| Error::new("The meter values have to be original OCMF documents"))?,
             Some(_) => bail!("The meter values have to be original OCMF documents"),
         };
@@ -192,7 +194,8 @@ mod tests {
     fn key(seed: u8) -> (Value, String) {
         let public = eddsa_public_key_for(Ed25519, &[seed; 32]).unwrap();
         let info = crate::crypto::der::encode_public_key_info("1.3.101.112", None, &public);
-        (json!({ "algorithm": "EdDSA-Ed25519", "encodings": ["raw", "hex"], "value": to_hex(&public), "keyUsage": ["signCTRs"] }), to_hex(&sha256(&info)))
+        (json!({ "algorithm": "EdDSA-Ed25519", "encodings": ["raw", "hex"], "value": to_hex(&public),
+            "keyUsage": ["signCTRs"] }), to_hex(&sha256(&info)))
     }
 
     /// The next document of `previous`, signed with these keys.

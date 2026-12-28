@@ -185,7 +185,8 @@ impl MeterKeyPolicy {
             })).collect::<Result<_>>()?,
         };
         let bindings = json.arr_at("bindings").ok_or_else(|| missing("bindings"))?;
-        let policy = Self { requirements, source: KeySource::Bindings(bindings.iter().map(MeterKeyBinding::from_json).collect::<Result<_>>()?) };
+        let bindings = bindings.iter().map(MeterKeyBinding::from_json).collect::<Result<_>>()?;
+        let policy = Self { requirements, source: KeySource::Bindings(bindings) };
         policy.validate().map(|()| policy)
     }
 }
@@ -205,14 +206,16 @@ impl MeterKeyBinding {
                 id_scheme: text(key, "idScheme")?,
                 canonical_id: text(key, "canonicalId")?,
                 value: text(key, "value")?,
-                encodings: key.items("encodings").map(|step| step.as_str().map(Into::into).ok_or_else(|| missing("encodings"))).collect::<Result<_>>()?,
+                encodings: key.items("encodings").map(|step| step.as_str().map(Into::into).ok_or_else(|| missing("encodings")))
+                    .collect::<Result<_>>()?,
                 algorithm: text(key, "algorithm")?,
             },
             evidence: BindingEvidence {
                 association: text(e, "association")?.parse()?,
                 verified_at: integer(e, "verifiedAt")?,
                 valid_until: integer(e, "validUntil")?,
-                measurement_times: e.items("measurementTimes").map(|time| whole(time).ok_or_else(|| missing("measurementTimes"))).collect::<Result<_>>()?,
+                measurement_times: e.items("measurementTimes").map(|time| whole(time).ok_or_else(|| missing("measurementTimes")))
+                    .collect::<Result<_>>()?,
                 historical_statement_digest: optional(e, "historicalStatementDigest"),
                 attestation_valid_until: e.get("attestationValidUntil").map(|_| integer(e, "attestationValidUntil")).transpose()?,
                 roaming_network_id: text(e, "roamingNetworkId")?,

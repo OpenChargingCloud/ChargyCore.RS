@@ -161,7 +161,8 @@ impl<'a> Container<'a> {
 /// Finds the proofs for each of the sessions. `text` is the file they were
 /// read from and has no duplicate keys. Only when the document itself is a
 /// record, its sessions can contain proofs of their own.
-pub(crate) fn find_proofs(text: &str, document: &Value, sessions: &[Value], is_record: bool, association: Association) -> Vec<Arc<[EmbeddedProof]>> {
+pub(crate) fn find_proofs(text: &str, document: &Value, sessions: &[Value], is_record: bool,
+                          association: Association) -> Vec<Arc<[EmbeddedProof]>> {
     let document = Part { value: document, text };
     let shared = sessions.len() != 1;
     let outer = Container::new(document, ProofLocation::Record, shared);

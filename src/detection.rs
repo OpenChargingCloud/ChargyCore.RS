@@ -59,8 +59,10 @@ fn unquoted<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
 /// Recognizes all files. Calibration certificates are returned separately,
 /// they only accompany records.
 /// Proofs in records are only collected for a policy that uses them.
-pub(crate) fn detect(i18n: &I18n, files: Vec<InputFile>, scopes: &mut Scopes, policy: Option<&MeterKeyPolicy>) -> (Vec<Detected>, Vec<dcc::Certificate>) {
-    let proofs = policy.filter(|policy| matches!(policy.source, KeySource::EmbeddedProofs(_))).map(|policy| policy.requirements.association);
+pub(crate) fn detect(i18n: &I18n, files: Vec<InputFile>, scopes: &mut Scopes,
+                     policy: Option<&MeterKeyPolicy>) -> (Vec<Detected>, Vec<dcc::Certificate>) {
+    let proofs = policy.filter(|policy| matches!(policy.source, KeySource::EmbeddedProofs(_)))
+        .map(|policy| policy.requirements.association);
     // All keys first, so that the order of the files does not matter.
     let mut texts = Vec::with_capacity(files.len());
     for file in &files {

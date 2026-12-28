@@ -24,7 +24,8 @@ mod trust;
 mod tests;
 
 pub use embedded::{evidence_failure, ProofCheck, ProofLocation, ProofStatus};
-pub use evidence::{verify_public_key_evidence, EvidenceFailure, EvidenceRequest, EvidenceVerifier, Publication, PublicKeyEvidence, VerifiedEvidence};
+pub use evidence::{verify_public_key_evidence, EvidenceFailure, EvidenceRequest, EvidenceVerifier,
+    Publication, PublicKeyEvidence, VerifiedEvidence};
 pub use policy::{Association, BindingEvidence, BoundKey, KeySource, MeterKeyBinding, MeterKeyPolicy, Requirements, Revocation};
 pub use session::{verify_historical_session, verify_session_with_meter_key, BoundResult, BoundStatus, HistoricalResult, ReadingPhase};
 pub use signed_key::{check_meter_key_signature, MeterKeySignature};

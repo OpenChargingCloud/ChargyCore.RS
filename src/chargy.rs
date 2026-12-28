@@ -168,7 +168,8 @@ impl Chargy {
                 other => other,
             };
         }
-        self.combine(detected, &mut scopes, trust).map_or_else(|| nothing_found(SessionVerificationResult::InvalidSessionFormat), Outcome::Record)
+        self.combine(detected, &mut scopes, trust)
+            .map_or_else(|| nothing_found(SessionVerificationResult::InvalidSessionFormat), Outcome::Record)
     }
 
     /// Verifies every record for itself, with its own keys and issuers, before
@@ -218,7 +219,8 @@ impl Chargy {
 
     /// Verifies a record again, for example with other settings.
     pub fn verify_record(&self, record: &Record) -> std::result::Result<Record, SessionCryptoResult> {
-        verification::verify(self, record, &DetachedKeys::default(), Trust { certificates: self.dcc_trust.as_ref(), meter_keys: self.meter_key_policy() })
+        let trust = Trust { certificates: self.dcc_trust.as_ref(), meter_keys: self.meter_key_policy() };
+        verification::verify(self, record, &DetachedKeys::default(), trust)
     }
 
     /// The verified meter values of a live link. `None` when it has none.

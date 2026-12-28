@@ -75,7 +75,8 @@ pub struct Publication {
 
 impl Publication {
     pub(super) fn to_json(&self) -> Value {
-        json!({ "commitId": self.commit_id, "publication": self.publication, "witnessedBy": self.witnessed_by, "checkpointId": self.checkpoint_id })
+        json!({ "commitId": self.commit_id, "publication": self.publication,
+               "witnessedBy": self.witnessed_by, "checkpointId": self.checkpoint_id })
     }
 }
 
@@ -99,7 +100,8 @@ pub trait EvidenceVerifier: Send + Sync {
 
 impl EvidenceRequest {
     fn is_valid(&self) -> bool {
-        let covers_past = || !self.measurement_times.is_empty() && self.measurement_times.iter().all(|time| (0..=self.evaluated_at).contains(time));
+        let covers_past = || !self.measurement_times.is_empty()
+            && self.measurement_times.iter().all(|time| (0..=self.evaluated_at).contains(time));
         [&self.evse_id, &self.meter_serial_number, &self.signature_method].into_iter().all(|text| is_trimmed(text))
             && is_instant(self.evaluated_at)
             && (self.association == Association::CurrentSnapshot || covers_past())

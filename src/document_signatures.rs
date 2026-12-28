@@ -249,14 +249,16 @@ pub fn verify_document_with_keys(document: &Value, keys: &[DocumentPublicKey]) -
 
 /// Verifies the signatures of a part of a document. Without `keys` those of
 /// the enclosing document count.
-pub fn verify_embedded(embedded: &Value, enclosing: &Value, property: &str, keys: Option<&[DocumentPublicKey]>) -> DocumentSignaturesResult {
+pub fn verify_embedded(embedded: &Value, enclosing: &Value, property: &str,
+                       keys: Option<&[DocumentPublicKey]>) -> DocumentSignaturesResult {
     let entries = embedded.items(property);
     if entries.len() == 0 {
         return DocumentSignaturesResult { status: DocumentSignaturesStatus::Unsigned, signatures: Vec::new() };
     }
     let collected = if keys.is_none() { collect_public_keys(enclosing) } else { Vec::new() };
     let (keys, generation) = (keys.unwrap_or(&collected), key_id_generation(enclosing));
-    let signatures = entries.enumerate().map(|(index, entry)| verify_signature(embedded, entry, index, keys, &generation, property)).collect();
+    let signatures = entries.enumerate()
+        .map(|(index, entry)| verify_signature(embedded, entry, index, keys, &generation, property)).collect();
     let mut result = DocumentSignaturesResult { status: DocumentSignaturesStatus::NoneValid, signatures };
     result.status = match result.valid_count() {
         0 => DocumentSignaturesStatus::NoneValid,
@@ -296,7 +298,8 @@ fn check_signature(document: &Value, entry: &Value, keys: &[DocumentPublicKey], 
     }
     let text = |key: &str| entry.str_at(key).filter(|text| !text.is_empty());
     let encodings = strings_at(entry, "encodings").unwrap_or_default();
-    let (Some(key_id), Some(algorithm), Some(value), Some(encoding)) = (text("keyId"), text("algorithm"), text("value"), encodings.last()) else {
+    let (Some(key_id), Some(algorithm), Some(value), Some(encoding)) =
+        (text("keyId"), text("algorithm"), text("value"), encodings.last()) else {
         return Err((Malformed, "A signature needs a keyId, an algorithm, encodings and a value.".into()));
     };
     let signed_data = |key: &str| entry.get("signedData").and_then(|signed| strings_at(signed, key));
@@ -310,7 +313,8 @@ fn check_signature(document: &Value, entry: &Value, keys: &[DocumentPublicKey], 
     }
     let excluded = &*covered.insert(excluded);
     let message = without(document, |name| excluded.iter().any(|excluded| excluded == name));
-    let scheme = Scheme::from_name(algorithm).ok_or_else(|| (UnsupportedAlgorithm, format!("Unsupported signature algorithm: {algorithm}")))?;
+    let scheme = Scheme::from_name(algorithm)
+        .ok_or_else(|| (UnsupportedAlgorithm, format!("Unsupported signature algorithm: {algorithm}")))?;
 
     let candidates: Vec<_> = keys.iter().filter(|key| matches_key(key, entry.get("keyId"), generation)).collect();
     let Some(key) = candidates.first() else {
