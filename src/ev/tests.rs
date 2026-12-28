@@ -9,7 +9,7 @@ use vanaheimr_cose::{CoseAlgorithm, CoseCurve, CoseKey, Sign1Options, VerifyOpti
 use super::dual_record::{reconcile, DualRecord};
 use super::mcbor::{self, JsonSignatures};
 use super::*;
-use crate::bytes::from_hex;
+use crate::bytes::{from_hex, sha256, to_hex};
 use crate::document_signatures::collect_public_keys;
 use crate::json::parse;
 use crate::model::Record;
@@ -18,6 +18,7 @@ use crate::Chargy;
 const FULL: &str = include_str!("../../tests/fixtures/ev/full-session-ctr-ev.json");
 const STATION: &str = include_str!("../../tests/fixtures/ev/dual-ctr-station.json");
 const VEHICLE: &str = include_str!("../../tests/fixtures/ev/dual-ctr-vehicle.json");
+const PCDF: &str = include_str!("../../tests/fixtures/pcdf/pcdf-valid-session-01.pcdf");
 const COSE: &[u8] = include_bytes!("../../tests/fixtures/ev/confirmation-countersigned.cose");
 const COSE_KEYS: &str = include_str!("../../tests/fixtures/ev/confirmation-countersigned.keys.json");
 
@@ -95,6 +96,31 @@ fn tampering_is_found() {
         }
     }
     assert!(missed.is_empty(), "{missed:#?}");
+}
+
+#[test]
+fn a_confirmation_refers_to_the_original_data() {
+    let signed = PCDF.split("(SG:").next().unwrap();
+    let time = "2025-04-15T09:17:45.000Z";
+    let record = |raw: &str, reading: &str| json!({ "@id": "r", "chargingSessions": [{
+        "@id": "s",
+        "measurements": [{
+            "energyMeterId": "98765432109", "obis": "128.8.0", "unit": "kWh", "scale": 0,
+            "values": [{ "timestamp": time, "value": reading, "pcdfDocument": { "raw": raw } }],
+        }],
+        "evConfirmations": [{
+            "@id": "c", "timestamp": time, "decision": "accepted", "sequenceNumber": 1,
+            "stationReadingRef": {
+                "energyMeterId": "98765432109", "timestamp": time, "reading": format!("{reading} kWh"),
+                "rawPayloadHash": format!("sha256:{}", to_hex(&sha256(signed.as_bytes()))),
+            },
+        }],
+    }] });
+    let matched = |record: Value| verify(&record, &[]).0["evConfirmationResults"][0]["stationReadingMatched"].clone();
+    assert_eq!(matched(record(PCDF, "12.345")), true);
+    // The session and the confirmation agree, but the meter signed something else.
+    assert_eq!(matched(record(PCDF, "13.345")), false);
+    assert_eq!(matched(record(&PCDF.replace("0012.345", "0013.345"), "13.345")), false);
 }
 
 #[test]
