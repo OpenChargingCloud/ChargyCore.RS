@@ -215,6 +215,25 @@ impl Decimal {
         Ok(Self { coefficient: sticky, exponent: exponent - 1 }.round(context))
     }
 
+    /// Zero for a negative number.
+    pub fn sqrt(&self, context: Context) -> Self {
+        if self.is_zero() || self.is_negative() {
+            return Self::zero();
+        }
+        // An even exponent, and two digits per digit of the root.
+        let mut shift = (2 * context.precision as i64 + 4 - self.precision() as i64).max(0);
+        if (self.exponent - shift) % 2 != 0 {
+            shift += 1;
+        }
+        let radicand = &self.coefficient * pow10(shift as u64);
+        let root = radicand.sqrt();
+        let exponent = (self.exponent - shift) / 2;
+        if &root * &root == radicand {
+            return Self::normalized(root, exponent).round(context);
+        }
+        Self { coefficient: root * 10 + 1, exponent: exponent - 1 }.round(context)
+    }
+
     /// Rounds to the significant digits of the context.
     pub fn round(&self, context: Context) -> Self {
         let excess = self.precision() as i64 - context.precision as i64;
@@ -374,6 +393,15 @@ mod tests {
         assert_eq!(d("-2").divided_by(&d("3")).unwrap().to_string(), "-0.66666666666666666667");
         assert_eq!(d("116765").sub(&d("110281")).scale10(-1).mul(&d("3600")), d("2334240"));
         assert!(d("1").divided_by(&Decimal::zero()).is_err());
+    }
+
+    #[test]
+    fn square_roots() {
+        assert_eq!(d("2").sqrt(DEFAULT).to_string(), "1.4142135623730950488");
+        assert_eq!(d("0.025").sqrt(DEFAULT).to_string(), "0.1581138830084189666");
+        assert_eq!(d("1296e6").sqrt(DEFAULT), d("36000"));
+        assert_eq!(d("0.0625").sqrt(DEFAULT), d("0.25"));
+        assert_eq!(Decimal::zero().sqrt(DEFAULT), Decimal::zero());
     }
 
     #[test]
