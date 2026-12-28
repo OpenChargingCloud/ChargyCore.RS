@@ -11,6 +11,7 @@
 
 pub mod der;
 mod ecdsa;
+mod edwards;
 mod raw;
 mod weierstrass;
 
