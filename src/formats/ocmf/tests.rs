@@ -227,6 +227,16 @@ fn stored_records_are_verified_against_their_documents() {
     assert_eq!(changed("ocmfDocument/raw", raw.replace("20", "30").into()), "InvalidSignature");
     assert_eq!(changed("ocmfDocument/raw", "OCMF|".into()), "InvalidSignature");
     assert_eq!(changed("ocmfDocument/publicKey", "00".into()), "InvalidPublicKey");
+
+    // The status that the record states is not shown when there is no key.
+    let mut without_key = record.clone();
+    for reading in without_key["chargingSessions"][0]["measurements"][0]["values"].as_array_mut().unwrap() {
+        assert_eq!(reading["ocmfDocument"]["validationStatus"], "ValidSignature");
+        reading["ocmfDocument"]["publicKey"] = json!([]);
+    }
+    let again = reopened(&without_key);
+    assert_eq!(statuses(&again), ["Unvalidated"]);
+    assert_eq!(again["chargingSessions"][0]["measurements"][0]["values"][0]["ocmfDocument"]["validationStatus"], "Unvalidated");
 }
 
 #[test]
