@@ -31,7 +31,7 @@ regex = "1"
 resvg = { version = "0.51", default-features = false, optional = true }
 roxmltree = "0.20"
 rqrr = { version = "0.11", default-features = false, optional = true }
-serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip", "raw_value"] }
 sha2 = "0.11"
 url = "2"
 metrological-cbor = { git = "https://github.com/Vanaheimr/MetrologicalCBOR.RS.git", branch = "master" }

@@ -25,3 +25,11 @@ pub(crate) fn verify(verifier: &Verifier<'_>, _session: &mut Value, _origin: &mu
 pub(crate) fn details(_d: &Details<'_>, _context: ReadingContext<'_>) -> Result<Value> {
     Err(crate::Error::new("PORT-ME"))
 }
+
+pub(crate) const PREFIX: &str = "128.8.0";
+
+/// The `signedPayload` of a document and its `data`, which is `null` when a
+/// field is invalid. The confirmations of vehicles refer to them.
+pub(crate) fn parse_data_set(_text: &str) -> Result<Value> {
+    Err(crate::Error::new("PORT-ME"))
+}
