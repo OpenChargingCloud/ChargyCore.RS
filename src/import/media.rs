@@ -6,7 +6,7 @@
 
 //! Attachments of PDF files and QR codes in pictures.
 
-use super::{trim, Scopes};
+use super::Scopes;
 use crate::model::InputFile;
 
 const SVG: &str = "image/svg+xml";
@@ -115,7 +115,7 @@ fn qr_code_text(data: &[u8], media_type: &str) -> Option<String> {
             if inverted { 255 - level } else { level }
         });
         grid.detect_grids().into_iter().find_map(|code| code.decode().ok())
-            .map(|(_, text)| trim(&text).to_string()).filter(|text| !text.is_empty())
+            .map(|(_, text)| super::trim(&text).to_string()).filter(|text| !text.is_empty())
     })
 }
 
