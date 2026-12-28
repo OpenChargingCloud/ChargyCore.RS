@@ -1,0 +1,141 @@
+/*
+ * Copyright (c) 2018-2026 GraphDefined GmbH <achim.friedland@graphdefined.com>
+ * This file is part of ChargyCore <https://github.com/OpenChargingCloud/ChargyCore.RS>
+ * SPDX-License-Identifier: AGPL-3.0-only
+ */
+
+//! EMH eHZ meters: 320 bytes with ECDSA on secp192r1 and a SHA-256 hash that
+//! is cut to 192 bits.
+
+use super::{all_readings_valid, contexts, verify_readings, Checked, Details, MeterSignature, ReadingContext, Verifier};
+use crate::bytes::{pad_hex, sha256, SignedBuffer};
+use crate::crypto::Curve;
+use crate::decimal::Decimal;
+use crate::display::{groups, hex_to_binary};
+use crate::energy::emh_unit_matches;
+use crate::error::{bail, Error, Result};
+use crate::json::{json, text_of, JsonExt, Value};
+use crate::model::{CryptoResult, SessionCryptoResult, SessionOrigin, SessionVerificationResult, VerificationResult};
+use crate::obis::obis_to_hex;
+
+pub(crate) fn verify(verifier: &Verifier<'_>, session: &mut Value, origin: &mut SessionOrigin) -> SessionCryptoResult {
+    verify_readings(session, origin, |context| verify_reading(verifier, context));
+    SessionCryptoResult::new(all_readings_valid(session).unwrap_or(SessionVerificationResult::UnknownSessionFormat)).with_certainty(1.0)
+}
+
+/// A number that fits into the byte the meter signs. Anything else would be
+/// truncated and could still match the signature.
+pub(super) fn byte_field(value: Option<&Value>, default: Option<f64>, min: f64, max: f64) -> Option<f64> {
+    let number = match value {
+        None => default,
+        Some(value) => value.as_f64(),
+    }?;
+    (number.fract() == 0.0 && (min..=max).contains(&number)).then_some(number)
+}
+
+fn verify_reading(verifier: &Verifier<'_>, context: ReadingContext<'_>) -> Checked {
+    let invalid = CryptoResult::new(VerificationResult::InvalidMeasurement);
+    if !emh_unit_matches(context.reading, context.measurement) {
+        let mut result = invalid;
+        result.errors.push(verifier.i18n.error("Verification_UnitDescriptorMismatch", None));
+        return result.into();
+    }
+    let (Some(unit), Some(scale)) = (
+        byte_field(context.measurement.get("unitEncoded"), Some(0.0), 0.0, 255.0),
+        byte_field(context.measurement.get("scale"), None, -128.0, 127.0),
+    ) else {
+        return invalid.into();
+    };
+    match signed_data(context, unit, scale) {
+        Ok((buffer, result)) => {
+            let mut hash = sha256(buffer.as_bytes());
+            hash.truncate(24);
+            verifier.check_meter_signature(context, result, MeterSignature {
+                curve: Curve::Secp192r1, profile: "EMHCrypt01", message: buffer.as_bytes(), hash,
+            })
+        }
+        Err(e) => {
+            let mut result = invalid;
+            result.errors.push(verifier.i18n.error("Verification_UnexpectedError", Some(e.to_string())));
+            result.into()
+        }
+    }
+}
+
+fn signed_data(context: ReadingContext<'_>, unit: f64, scale: f64) -> Result<(SignedBuffer, CryptoResult)> {
+    let ReadingContext { session, measurement, reading, .. } = context;
+    let text = |key: &str| reading.str_at(key).ok_or_else(|| Error::new(format!("Missing {key}")));
+    let start = session.get("authorizationStart");
+    let authorization = start.and_then(|a| a.str_at("@id")).unwrap_or_default();
+    let binary = session.str_at("@context") == Some(contexts::EDL_XML);
+    if binary && (authorization.len() != 256 || !crate::bytes::is_hex(authorization)) {
+        bail!("Expected the complete EDL authorization field");
+    }
+    let timestamp = reading.str_at("timestamp");
+    let value = Decimal::from_json(reading.get("value").unwrap_or(&Value::Null))?;
+    let mut b = SignedBuffer::new(320);
+    let result = CryptoResult::new(VerificationResult::InvalidSignature)
+        .with("meterId", b.set_hex(measurement.str_at("energyMeterId").unwrap_or_default(), 0, false)?)
+        .with("timestamp", b.set_timestamp32(timestamp, 10, true)?)
+        .with("infoStatus", b.set_hex(text("infoStatus")?, 14, false)?)
+        .with("secondsIndex", b.set_u32(reading.num_at("secondsIndex").unwrap_or(0.0), 15, true)?)
+        .with("paginationId", b.set_hex(&text_of(reading.get("paginationId")).unwrap_or_default(), 19, true)?)
+        .with("obis", b.set_hex(&obis_to_hex(measurement.str_at("obis").unwrap_or_default()), 23, false)?)
+        .with("unitEncoded", b.set_i8(unit, 29)?)
+        .with("scale", b.set_i8(scale, 30)?)
+        .with("value", b.set_u64_decimal(&value, 31, true)?)
+        .with("logBookIndex", b.set_hex(text("logBookIndex")?, 39, false)?)
+        .with("authorizationStart", if binary { b.set_hex(authorization, 41, false)? } else { b.set_text(authorization, 41)? })
+        .with("authorizationStartTimestamp", b.set_timestamp32(start.and_then(|a| a.str_at("timestamp")).or(timestamp), 169, true)?);
+    Ok((b, result))
+}
+
+/// The bits of the status byte.
+fn decode_status(hex: &str) -> Vec<String> {
+    let status = u8::from_str_radix(hex, 16).unwrap_or(0);
+    let mut texts = Vec::new();
+    for (bit, text) in [(1, "Fehler erkannt"), (2, "Synchrone Messwertübermittlung")] {
+        if status & bit != 0 {
+            texts.push(text.to_string());
+        }
+    }
+    texts.push(if status & 8 != 0 { "System-Uhr ist synchron" } else { "System-Uhr ist nicht synchron" }.into());
+    for (bit, text) in [(16, "Rücklaufsperre aktiv"), (32, "Energierichtung -A"), (64, "Magnetfeld erkannt")] {
+        if status & bit != 0 {
+            texts.push(text.to_string());
+        }
+    }
+    texts
+}
+
+pub(crate) fn details(d: &Details<'_>, context: ReadingContext<'_>) -> Result<Value> {
+    let ReadingContext { session, measurement, reading, .. } = context;
+    let start = session.get("authorizationStart").filter(|a| a.str_at("timestamp").is_some())
+        .ok_or_else(|| Error::new("Invalid measurement!"))?;
+    let result = &reading["result"];
+    let text = |value: Option<&Value>| text_of(value).unwrap_or_default();
+    let status = reading.str_at("infoStatus").unwrap_or_default();
+    let padded = |key: &str, bytes| Value::from(pad_hex(result.str_at(key).unwrap_or_default(), bytes));
+    let pagination = u32::from_str_radix(reading.str_at("paginationId").unwrap_or_default(), 16).unwrap_or(0);
+    Ok(json!({
+        "intro": d.intro("EMHCrypt01", "ECC secp192r1"),
+        "plainText": { "kind": "fields", "header": "Plain text (320 Bytes, hex)", "rows": [
+            d.field("Zählernummer", text(measurement.get("energyMeterId")), result.get("meterId")),
+            d.field("Zeitstempel", d.timestamp(reading.str_at("timestamp")), result.get("timestamp")),
+            d.status_field("Status", format!("{} ({status} hex)", hex_to_binary(status)), decode_status(status), result.get("infoStatus")),
+            d.field("Sekundenindex", text(reading.get("secondsIndex")), result.get("secondsIndex")),
+            d.field("Paginierungszähler", pagination, result.get("paginationId")),
+            d.field("OBIS-Kennzahl", text(measurement.get("obis")), result.get("obis")),
+            d.field("Einheit (codiert)", text(measurement.get("unitEncoded").or(Some(&json!(0)))), result.get("unitEncoded")),
+            d.field("Skalierung", text(measurement.get("scale")), result.get("scale")),
+            d.field("Messwert", format!("{} Wh", text(reading.get("value"))), result.get("value")),
+            d.field("Logbuchindex", format!("{} hex", text(reading.get("logBookIndex"))), result.get("logBookIndex")),
+            d.field("Autorisierung", format!("{} hex", text(start.get("@id"))), Some(&padded("authorizationStart", 128))),
+            d.field("Autorisierungszeitpunkt", d.timestamp(start.str_at("timestamp")), Some(&padded("authorizationStartTimestamp", 151))),
+        ] },
+        "hashedPlainText": { "header": "Hashed plain text (SHA256, 24 bytes, hex)", "value": groups(result.str_at("sha256value").unwrap_or_default()) },
+        "publicKey": d.public_key(result),
+        "expectedSignature": d.signature_rs(result),
+        "signatureCheck": d.status_badge(super::reading_status(reading)),
+    }))
+}

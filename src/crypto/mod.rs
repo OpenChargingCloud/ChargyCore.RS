@@ -1,0 +1,19 @@
+/*
+ * Copyright (c) 2018-2026 GraphDefined GmbH <achim.friedland@graphdefined.com>
+ * This file is part of ChargyCore <https://github.com/OpenChargingCloud/ChargyCore.RS>
+ * SPDX-License-Identifier: AGPL-3.0-only
+ */
+
+//! Verification of the signatures found in charge transparency records.
+//!
+//! COSE.RS verifies the current curves. The 192 and 224 bit curves of old
+//! meters are not part of COSE, so [`weierstrass`] verifies those.
+
+pub mod der;
+mod ecdsa;
+mod raw;
+mod weierstrass;
+
+pub use ecdsa::{Curve, PublicKey, Signature};
+pub(crate) use raw::{composite_name, composite_scheme, verify_composite};
+pub use raw::RawAlgorithm;

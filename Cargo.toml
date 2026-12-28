@@ -1,0 +1,41 @@
+[package]
+name = "chargy-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+license = "AGPL-3.0-only"
+authors = ["Achim Friedland <achim.friedland@graphdefined.com>"]
+description = "Verifies the signatures of charge transparency records of electric vehicle charging sessions (German Eichrecht, AFIR, MID)"
+repository = "https://github.com/OpenChargingCloud/ChargyCore.RS"
+readme = "README.md"
+keywords = ["chargy", "ocmf", "eichrecht", "ev-charging", "transparency"]
+categories = ["cryptography", "parser-implementations"]
+
+[features]
+default = ["pdf", "qr-codes"]
+# Opens records that are attached to PDF/A-3 invoices.
+pdf = ["dep:lopdf"]
+# Reads records and keys from pictures of QR codes.
+qr-codes = ["dep:image", "dep:resvg", "dep:rqrr"]
+
+[dependencies]
+base64 = "0.22"
+bzip2 = "0.6"
+flate2 = "1"
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"], optional = true }
+lopdf = { version = "0.48", default-features = false, optional = true }
+num-bigint = "0.5"
+num-integer = "0.1"
+num-traits = "0.2"
+regex = "1"
+resvg = { version = "0.51", default-features = false, optional = true }
+roxmltree = "0.20"
+rqrr = { version = "0.11", default-features = false, optional = true }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+sha2 = "0.11"
+url = "2"
+metrological-cbor = { git = "https://github.com/Vanaheimr/MetrologicalCBOR.RS.git", branch = "master" }
+vanaheimr-cose = { git = "https://github.com/Vanaheimr/COSE.RS", branch = "master" }
+
+[lints.rust]
+unsafe_code = "forbid"

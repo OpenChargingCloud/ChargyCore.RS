@@ -1,0 +1,4 @@
+* text=auto eol=lf
+
+# Signed fixtures: their bytes are the thing under test.
+tests/fixtures/** -text

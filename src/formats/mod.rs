@@ -1,0 +1,371 @@
+/*
+ * Copyright (c) 2018-2026 GraphDefined GmbH <achim.friedland@graphdefined.com>
+ * This file is part of ChargyCore <https://github.com/OpenChargingCloud/ChargyCore.RS>
+ * SPDX-License-Identifier: AGPL-3.0-only
+ */
+
+//! The formats of charge transparency records.
+//!
+//! A format has up to two parts: a parser, which turns a document into a
+//! record, and a verifier, which checks the signatures of a session. They are
+//! independent, because a record in the format of this library names the
+//! verifier of every session in its `@context`.
+
+pub(crate) mod alfen;
+pub(crate) mod bsm;
+pub(crate) mod charge_it;
+pub(crate) mod charge_point;
+pub(crate) mod edl40;
+pub(crate) mod emh;
+pub(crate) mod gdf;
+pub(crate) mod mennekes;
+pub(crate) mod ocmf;
+pub(crate) mod ocpi;
+pub(crate) mod pcdf;
+pub(crate) mod ptb;
+pub(crate) mod safe_xml;
+pub(crate) mod xml_container;
+
+use std::fmt::Display;
+
+use crate::bytes::{sha256, to_hex};
+use crate::crypto::{Curve, PublicKey, Signature};
+use crate::devices::Devices;
+use crate::display::groups;
+use crate::error::Result;
+use crate::i18n::I18n;
+use crate::json::{json, JsonExt, ObjectBuilder, Value};
+use crate::model::{
+    CryptoResult, Issue, Level, Parsed, Record, SessionCryptoResult, SessionOrigin, SessionVerificationResult,
+    SignatureMaterial, VerificationResult,
+};
+
+/// The `@context` of a charging session.
+pub mod contexts {
+    macro_rules! context {
+        ($name:literal) => {
+            concat!("https://open.charging.cloud/contexts/SessionSignatureFormats/", $name, "+json")
+        };
+    }
+    pub const ALFEN: &str = context!("AlfenCrypt01");
+    pub const BSM: &str = context!("bsm-ws36a-v0");
+    pub const CHARGE_POINT: &str = context!("ChargePointCrypt01");
+    pub const EDL40: &str = context!("EDL40");
+    pub const EDL_XML: &str = context!("EDL-XML");
+    pub const EMH: &str = context!("EMHCrypt01");
+    pub const GDF: &str = context!("GDFCrypt01");
+    pub const MENNEKES: &str = context!("MennekesCrypt01");
+    pub const OCMF: &str = context!("OCMFv1.0");
+    pub const PCDF: &str = context!("PCDF");
+    /// The context of a record.
+    pub const RECORD: &str = "https://open.charging.cloud/contexts/CTR+json";
+}
+
+impl I18n {
+    pub(crate) fn error(&self, code: &str, details: Option<String>) -> Issue {
+        Issue::new(self.multilanguage(code), Level::High).with_code(code).with_details(details)
+    }
+
+    pub(crate) fn warning(&self, code: &str, level: Level, details: Option<String>) -> Issue {
+        Issue::new(self.multilanguage(code), level).with_code(code).with_details(details)
+    }
+
+    pub(crate) fn failure(&self, status: SessionVerificationResult, message: &str) -> SessionCryptoResult {
+        SessionCryptoResult::new(status).with_message(self.multilanguage(message))
+    }
+
+    /// A document that is not, or not correctly, in the format of a parser.
+    pub(crate) fn invalid_format(&self, message: &str, reason: impl Display) -> SessionCryptoResult {
+        self.failure(SessionVerificationResult::InvalidSessionFormat, message).with_exception(reason)
+    }
+}
+
+/// Turns the document a parser built into its result.
+pub(crate) fn parsed(i18n: &I18n, json: Value) -> Parsed {
+    match Record::new(json) {
+        Some(record) => Parsed::Record(record),
+        None => Parsed::Failed(i18n.failure(SessionVerificationResult::InvalidSessionFormat, "UnknownOrInvalidChargingSessionFormat")),
+    }
+}
+
+/// What a verifier needs besides the session.
+pub(crate) struct Verifier<'a> {
+    pub i18n: &'a I18n,
+    pub devices: &'a Devices,
+    /// The record of the session, as it was before the verification.
+    pub record: &'a Value,
+    /// Keys that arrived in the same container as the document.
+    pub detached_keys: &'a [Value],
+}
+
+/// A reading and where it is.
+#[derive(Clone, Copy)]
+pub(crate) struct ReadingContext<'a> {
+    pub session: &'a Value,
+    pub measurement: &'a Value,
+    pub reading: &'a Value,
+    pub measurement_index: usize,
+    pub index: usize,
+}
+
+/// The outcome for a reading. The material proves which key was used.
+pub(crate) struct Checked {
+    pub result: CryptoResult,
+    pub material: Option<SignatureMaterial>,
+}
+
+impl From<CryptoResult> for Checked {
+    fn from(result: CryptoResult) -> Self {
+        Self { result, material: None }
+    }
+}
+
+impl SignatureMaterial {
+    pub(crate) fn new(profile: &str, algorithm: impl Into<String>, public_key: &[u8], message: &[u8]) -> Self {
+        Self {
+            profile: profile.into(),
+            algorithm: algorithm.into(),
+            key_id: to_hex(&sha256(public_key)),
+            payload_sha256: to_hex(&sha256(message)),
+        }
+    }
+}
+
+/// `ECDSA-secp256r1-SHA256` and the like. The hash follows from the curve.
+pub(crate) fn ecdsa_profile(curve: &str) -> String {
+    let name = curve.strip_prefix("curve").map_or_else(|| curve.to_string(), |rest| format!("secp{rest}"));
+    let hash = match name.as_str() {
+        "secp384r1" => "SHA384",
+        "secp521r1" => "SHA512",
+        _ => "SHA256",
+    };
+    format!("ECDSA-{name}-{hash}")
+}
+
+/// The first status that is not a valid signature decides.
+pub(crate) fn combine(current: Option<SessionVerificationResult>, next: SessionVerificationResult) -> Option<SessionVerificationResult> {
+    match current {
+        None | Some(SessionVerificationResult::ValidSignature) => Some(next),
+        current => current,
+    }
+}
+
+/// Checks every reading and stores its `result`.
+pub(crate) fn verify_readings(session: &mut Value, origin: &mut SessionOrigin, mut verify: impl FnMut(ReadingContext<'_>) -> Checked) {
+    let mut results = Vec::new();
+    for (measurement_index, measurement) in session.items("measurements").enumerate() {
+        for (index, reading) in measurement.items("values").enumerate() {
+            let checked = verify(ReadingContext { session, measurement, reading, measurement_index, index });
+            results.push((measurement_index, index, checked));
+        }
+    }
+    for (measurement, index, checked) in results {
+        session["measurements"][measurement]["values"][index]["result"] = checked.result.to_json();
+        if let Some(material) = checked.material {
+            origin.reading_signatures.insert((measurement, index), material);
+        }
+    }
+}
+
+pub(crate) fn reading_status(reading: &Value) -> Option<VerificationResult> {
+    reading.get("result")?.str_at("status")?.parse().ok()
+}
+
+/// Every series needs two readings, and all of them a valid signature.
+/// `None` when the session has no series.
+pub(crate) fn all_readings_valid(session: &Value) -> Option<SessionVerificationResult> {
+    session.items("measurements").fold(None, |status, measurement| {
+        let readings = measurement.items("values");
+        combine(status, if readings.len() < 2 {
+            SessionVerificationResult::AtLeastTwoMeasurementsRequired
+        } else if readings.clone().all(|reading| reading_status(reading) == Some(VerificationResult::ValidSignature)) {
+            SessionVerificationResult::ValidSignature
+        } else {
+            SessionVerificationResult::InvalidSignature
+        })
+    })
+}
+
+/// An ECDSA signature of a meter whose key the record states.
+pub(crate) struct MeterSignature<'a> {
+    pub curve: Curve,
+    pub profile: &'static str,
+    /// The signed bytes.
+    pub message: &'a [u8],
+    /// Their hash, truncated the way the meter does it.
+    pub hash: Vec<u8>,
+}
+
+impl Verifier<'_> {
+    /// Verifies the first signature `{ r, s }` of a reading with the first key
+    /// of its meter, and adds the compared values to `result`.
+    pub fn check_meter_signature(&self, context: ReadingContext<'_>, mut result: CryptoResult, signed: MeterSignature<'_>) -> Checked {
+        let fail = |mut result: CryptoResult, status, code: &str, details: Option<String>| -> Checked {
+            result.status = status;
+            result.errors.push(self.i18n.error(code, details));
+            result.into()
+        };
+        let Some(signature) = context.reading.items("signatures").next().filter(|s| !s.is_null()) else {
+            return fail(result, VerificationResult::InvalidSignature, "Verification_SignatureMissing", None);
+        };
+        let info = context.measurement.get("signatureInfos");
+        let info = |key: &str| info.and_then(|i| i.get(key)).cloned();
+        result.details.insert("signature".into(), ObjectBuilder::new()
+            .opt("algorithm", info("algorithm")).opt("format", info("format"))
+            .opt("r", signature.get("r").cloned()).opt("s", signature.get("s").cloned()).build());
+        result.details.insert("sha256value".into(), to_hex(&signed.hash).into());
+        let Some(meter) = self.devices.meter(context.measurement.str_at("energyMeterId").unwrap_or_default()) else {
+            result.status = VerificationResult::EnergyMeterNotFound;
+            return result.into();
+        };
+        let Some(key) = meter.items("publicKeys").next() else {
+            result.status = VerificationResult::PublicKeyNotFound;
+            return result.into();
+        };
+        let hex = key.str_at("value").unwrap_or_default().to_lowercase();
+        result.details.insert("publicKey".into(), hex.clone().into());
+        for (from, to) in [("format", "publicKeyFormat"), ("signatures", "publicKeySignatures")] {
+            if let Some(value) = key.get(from) {
+                result.details.insert(to.into(), value.clone());
+            }
+        }
+        let public_key = match PublicKey::from_hex(signed.curve, &hex) {
+            Ok(public_key) => public_key,
+            Err(e) => return fail(result, VerificationResult::InvalidPublicKey, "Verification_PublicKeyDecodingFailed", Some(e.to_string())),
+        };
+        if !public_key.is_valid() {
+            let reason = "Public key is not a valid point on the selected curve.".to_string();
+            return fail(result, VerificationResult::InvalidPublicKey, "Verification_PublicKeyNotOnCurve", Some(reason));
+        }
+        let parsed = match (signature.str_at("r"), signature.str_at("s")) {
+            (Some(r), Some(s)) => Signature::from_components(r, s),
+            _ => Signature::from_json(signed.curve, signature),
+        };
+        match parsed {
+            Err(e) => fail(result, VerificationResult::InvalidSignature, "Verification_SignatureMalformed", Some(e.to_string())),
+            Ok(signature) if public_key.verify(&signed.hash, &signature) => {
+                result.status = VerificationResult::ValidSignature;
+                let material = SignatureMaterial::new(signed.profile, ecdsa_profile(signed.curve.as_str()),
+                                                      &crate::bytes::from_hex(&hex).unwrap_or_default(), signed.message);
+                Checked { result, material: Some(material) }
+            }
+            Ok(_) => fail(result, VerificationResult::InvalidSignature, "Verification_SignatureMismatch", None),
+        }
+    }
+}
+
+/// Builds the description of how a reading was verified, in the JSON shape
+/// all user interfaces of Chargy display.
+pub(crate) struct Details<'a> {
+    pub i18n: &'a I18n,
+    pub language: &'a str,
+}
+
+impl Details<'_> {
+    pub fn intro(&self, method: &str, algorithm: &str) -> Value {
+        json!({
+            "methodName": method,
+            "cryptoAlgorithm": algorithm,
+            "template": self.i18n.localized("The following data of the charging session is relevant for metrological and legal metrological purposes and therefore part of the digital signature"),
+        })
+    }
+
+    /// A signed field: its name, its value and its bytes in the signed data.
+    pub fn field(&self, label: &str, value: impl Display, hex: Option<&Value>) -> Value {
+        json!({ "label": label, "value": value.to_string(), "hexSlice": hex.and_then(Value::as_str).unwrap_or_default() })
+    }
+
+    pub fn localized_field(&self, label: &str, value: impl Display, hex: Option<&Value>) -> Value {
+        self.field(&self.i18n.localized(label), value, hex)
+    }
+
+    pub fn status_field(&self, label: &str, headline: impl Display, items: Vec<String>, hex: Option<&Value>) -> Value {
+        let mut field = self.field(label, headline, hex);
+        field["statusItems"] = items.into();
+        field
+    }
+
+    pub fn lines_field(&self, label: &str, lines: Vec<String>, hex: Option<&Value>) -> Value {
+        json!({ "label": label, "lines": lines, "hexSlice": hex.and_then(Value::as_str).unwrap_or_default() })
+    }
+
+    pub fn badge(&self, valid: bool, text: &str) -> Value {
+        json!({ "valid": valid, "text": text })
+    }
+
+    /// The outcome of a reading as most formats show it.
+    pub fn status_badge(&self, status: Option<VerificationResult>) -> Value {
+        match status {
+            Some(VerificationResult::UnknownCtrFormat) => self.badge(false, "Unbekanntes Transparenzdatenformat"),
+            Some(VerificationResult::EnergyMeterNotFound) => self.badge(false, "Ungültiger Energiezähler"),
+            Some(VerificationResult::PublicKeyNotFound | VerificationResult::InvalidPublicKey) => self.badge(false, "Ungültiger Public Key"),
+            Some(VerificationResult::ValidSignature) => self.badge(true, "Gültige Signatur"),
+            _ => self.badge(false, "Ungültige Signatur"),
+        }
+    }
+
+    pub fn timestamp(&self, timestamp: Option<&str>) -> String {
+        crate::display::utc_to_human(timestamp.unwrap_or_default(), self.language)
+    }
+
+    /// `Public Key (DER, hex)`
+    pub fn public_key(&self, result: &Value) -> Option<Value> {
+        let key = result.str_at("publicKey").filter(|key| !key.is_empty())?;
+        let format = result.str_at("publicKeyFormat").filter(|f| !f.is_empty()).map(|f| format!("{f}, ")).unwrap_or_default();
+        Some(json!({ "header": format!("Public Key ({format}hex)"), "kind": "leadingFour", "value": key, "fallback": "" }))
+    }
+
+    pub fn signature_rs(&self, result: &Value) -> Option<Value> {
+        let signature = result.get("signature").filter(|s| s.is_object())?;
+        let header = format!("Erwartete Signatur ({}, hex)", signature.str_at("format").unwrap_or_default());
+        let text = |key: &str| signature.str_at(key).filter(|t| !t.is_empty()).map(|t| groups(&t.to_lowercase()));
+        Some(match (text("r"), text("s")) {
+            (Some(r), Some(s)) => json!({ "header": header, "kind": "rs", "r": r, "s": s }),
+            _ => json!({ "header": header, "kind": "plain", "value": text("value").unwrap_or_default() }),
+        })
+    }
+}
+
+/// Removes members that are `null`, so that absent parts are really absent.
+pub(crate) fn without_nulls(mut value: Value) -> Value {
+    if let Some(members) = value.as_object_mut() {
+        members.retain(|_, member| !member.is_null());
+    }
+    value
+}
+
+/// Checks the signatures of a session with the verifier its context names.
+pub(crate) fn verify_session(verifier: &Verifier<'_>, session: &mut Value, origin: &mut SessionOrigin) -> SessionCryptoResult {
+    let context = session.str_at("@context").unwrap_or_default().to_string();
+    let (module, verify): (_, fn(&Verifier<'_>, &mut Value, &mut SessionOrigin) -> SessionCryptoResult) = match context.as_str() {
+        contexts::ALFEN => ("alfen", alfen::verify),
+        contexts::BSM => ("bsm", bsm::verify),
+        contexts::CHARGE_POINT => ("charge_point", charge_point::verify),
+        contexts::EDL40 => ("edl40", edl40::verify),
+        contexts::EMH | contexts::EDL_XML => ("emh", emh::verify),
+        contexts::GDF => ("gdf", gdf::verify),
+        contexts::MENNEKES => ("mennekes", mennekes::verify),
+        contexts::OCMF => ("ocmf", ocmf::verify),
+        contexts::PCDF => ("pcdf", pcdf::verify),
+        _ => return verifier.i18n.failure(SessionVerificationResult::UnknownSessionFormat, "UnknownOrInvalidChargingSessionFormat"),
+    };
+    origin.track(module);
+    verify(verifier, session, origin)
+}
+
+/// How a reading of a verified session was checked.
+pub(crate) fn reading_details(details: &Details<'_>, context: ReadingContext<'_>) -> Result<Value> {
+    let build: fn(&Details<'_>, ReadingContext<'_>) -> Result<Value> = match context.session.str_at("@context").unwrap_or_default() {
+        contexts::ALFEN => alfen::details,
+        contexts::BSM => bsm::details,
+        contexts::CHARGE_POINT => charge_point::details,
+        contexts::EDL40 => edl40::details,
+        contexts::EMH | contexts::EDL_XML => emh::details,
+        contexts::GDF => gdf::details,
+        contexts::MENNEKES => mennekes::details,
+        contexts::OCMF => ocmf::details,
+        contexts::PCDF => pcdf::details,
+        _ => return Err(crate::Error::new("Invalid measurement!")),
+    };
+    build(details, context).map(without_nulls)
+}
