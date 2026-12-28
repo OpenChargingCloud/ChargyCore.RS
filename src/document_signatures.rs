@@ -13,7 +13,7 @@ use crate::crypto::{Curve, PublicKey, RawAlgorithm, Signature};
 use crate::error::{bail, Error, Result};
 use crate::json::{canonical, JsonExt, Object, ObjectBuilder, Value};
 use crate::live_link::decode_public_key;
-use crate::model::text_enum;
+use crate::model::{text_enum, SignatureMaterial};
 
 text_enum! {
     DocumentSignatureStatus {
@@ -47,6 +47,8 @@ pub struct DocumentSignatureResult {
     pub status: DocumentSignatureStatus,
     /// Technical detail, not translated.
     pub details: Option<String>,
+    /// What was signed, and by which key. `None` when it was not checked.
+    pub material: Option<SignatureMaterial>,
 }
 
 impl DocumentSignatureResult {
@@ -278,8 +280,9 @@ pub fn verify_signature(document: &Value, entry: &Value, index: usize, keys: &[D
         excluded_properties: None,
         status: DocumentSignatureStatus::Malformed,
         details: None,
+        material: None,
     };
-    match check_signature(document, entry, keys, generation, property, &mut result.excluded_properties) {
+    match check_signature(document, entry, keys, generation, property, &mut result) {
         Ok(true) => result.status = DocumentSignatureStatus::ValidSignature,
         Ok(false) => result.status = DocumentSignatureStatus::InvalidSignature,
         Err((status, details)) => {
@@ -291,7 +294,7 @@ pub fn verify_signature(document: &Value, entry: &Value, index: usize, keys: &[D
 }
 
 fn check_signature(document: &Value, entry: &Value, keys: &[DocumentPublicKey], generation: &[String], property: &str,
-                   covered: &mut Option<Vec<String>>) -> std::result::Result<bool, (DocumentSignatureStatus, String)> {
+                   result: &mut DocumentSignatureResult) -> std::result::Result<bool, (DocumentSignatureStatus, String)> {
     use DocumentSignatureStatus::{AmbiguousPublicKey, Malformed, UnknownPublicKey, UnsupportedAlgorithm};
     if !entry.is_object() {
         return Err((Malformed, "The signature is not a JSON object.".into()));
@@ -311,7 +314,7 @@ fn check_signature(document: &Value, entry: &Value, keys: &[DocumentPublicKey], 
     if !excluded.iter().any(|name| name == property) {
         excluded.push(property.into());
     }
-    let excluded = &*covered.insert(excluded);
+    let excluded = &*result.excluded_properties.insert(excluded);
     let message = without(document, |name| excluded.iter().any(|excluded| excluded == name));
     let scheme = Scheme::from_name(algorithm)
         .ok_or_else(|| (UnsupportedAlgorithm, format!("Unsupported signature algorithm: {algorithm}")))?;
@@ -324,7 +327,9 @@ fn check_signature(document: &Value, entry: &Value, keys: &[DocumentPublicKey], 
     if candidates[1..].iter().any(|other| identity(other) != identity(key)) {
         return Err((AmbiguousPublicKey, format!("Conflicting public keys for {key_id}.")));
     }
-    scheme.verify(algorithm, key, message.as_bytes(), value, encoding).map_err(|e| (Malformed, e.to_string()))
+    let is_valid = scheme.verify(algorithm, key, message.as_bytes(), value, encoding).map_err(|e| (Malformed, e.to_string()))?;
+    result.material = key.bytes("raw").ok().map(|key| SignatureMaterial::new("JCS", algorithm, &key, message.as_bytes()));
+    Ok(is_valid)
 }
 
 enum Scheme {

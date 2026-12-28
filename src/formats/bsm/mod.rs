@@ -130,7 +130,8 @@ fn verify_reading(verifier: &Verifier<'_>, context: ReadingContext<'_>) -> Resul
         Ok(key) => {
             result.status = VerificationResult::ValidSignature;
             let material = SignatureMaterial::new("BSMCrypt01", "ECDSA-secp256r1-SHA256", key.as_bytes(), buffer.as_bytes());
-            Checked { result, material: Some(material) }
+            let at = reading.num_at("Epoch").map(|seconds| (seconds * 1000.0) as i64);
+            Checked { material: Some(material), ..result.into() }.signed_by(reading.str_at("MA1"), at)
         }
     })
 }

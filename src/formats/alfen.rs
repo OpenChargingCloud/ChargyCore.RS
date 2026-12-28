@@ -272,7 +272,7 @@ fn verify_reading(verifier: &Verifier<'_>, context: ReadingContext<'_>) -> Check
         Err(e) => fail(result, InvalidSignature, "Verification_SignatureMalformed", Some(e)),
         Ok((key, signature)) if key.is_valid() && key.verify(&hash, &signature) => {
             result.status = ValidSignature;
-            Checked { result, material: Some(SignatureMaterial::new("Alfen", ecdsa_profile(algorithm), &public_key, message)) }
+            Checked { material: Some(SignatureMaterial::new("Alfen", ecdsa_profile(algorithm), &public_key, message)), ..result.into() }
         }
         Ok(_) => fail(result, InvalidSignature, "Verification_SignatureMismatch", None),
     }

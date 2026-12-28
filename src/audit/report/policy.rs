@@ -76,7 +76,7 @@ impl VerificationPolicy {
                   verifiers.get(0).and_then(|verifier| verifier.str_at("verifier")).unwrap_or("unknown"));
         }
         let policy = Self {
-            validation_rules: take("validationRules"),
+            validation_rules: not_null(take("validationRules")),
             ev_public_keys: not_null(take("evPublicKeys")),
             meter_key_trust: trust.map(MeterKeyTrust::Bindings),
             dcc_trust: take("dccTrust"),

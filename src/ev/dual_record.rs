@@ -55,7 +55,7 @@ impl<'a> Original<'a> {
         let sessions = record.sessions().map(|session| {
             check_structure(session.json)?;
             let document = session.origin.document.as_deref().unwrap_or(&record.json);
-            Ok(verify_session(session.json, document, session.origin, &options(keys)))
+            Ok(verify_session(session.json, document, session.origin, &options(keys)).map(|(result, _)| result))
         }).collect::<Result<_>>()?;
         let signatures = if keys.is_empty() { verify_document(&record.json) } else { verify_document_with_keys(&record.json, keys) };
         Ok(Self { record, document: Arc::new(record.json.clone()), signatures, sessions })
@@ -146,9 +146,10 @@ pub fn reconcile(station: &Record, vehicle: &Record, keys: &[DocumentPublicKey])
         Merge { source: &of_vehicle, from: session.json, from_origin: session.origin, target, origin }.all(&mut comparison);
         let document = origin.document.clone().unwrap_or_default();
         let mut status = status.max(status_of(of_station.sessions[found].as_ref()));
-        if let Some(result) = verify_session(target, &document, origin, &options(keys)) {
+        if let Some((result, scopes)) = verify_session(target, &document, origin, &options(keys)) {
             status = status.max(status_of(Some(&result)));
             target["evVerificationResult"] = result;
+            origin.receipt_scopes = scopes;
         }
         comparisons.push(comparison.to_json(target.str_at("@id").unwrap_or_default(), status, true));
     }

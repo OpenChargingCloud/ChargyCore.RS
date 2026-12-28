@@ -180,7 +180,7 @@ impl MeterKeyPolicy {
                 None => 1,
                 Some(_) => usize::try_from(integer(json, "minimumOperators")?).unwrap_or_default(),
             },
-            revocations: json.items("revocations").map(|revocation| Ok(Revocation {
+            revocations: list(json, "revocations", json.has("revocations"))?.map(|revocation| Ok(Revocation {
                 spki_sha256: text(revocation, "spkiSha256")?, effective_at: integer(revocation, "effectiveAt")?,
             })).collect::<Result<_>>()?,
         };
@@ -206,7 +206,7 @@ impl MeterKeyBinding {
                 id_scheme: text(key, "idScheme")?,
                 canonical_id: text(key, "canonicalId")?,
                 value: text(key, "value")?,
-                encodings: key.items("encodings").map(|step| step.as_str().map(Into::into).ok_or_else(|| missing("encodings")))
+                encodings: list(key, "encodings", true)?.map(|step| step.as_str().map(Into::into).ok_or_else(|| missing("encodings")))
                     .collect::<Result<_>>()?,
                 algorithm: text(key, "algorithm")?,
             },
@@ -234,6 +234,14 @@ pub(super) fn missing(name: &str) -> Error {
 
 pub(super) fn text(owner: &Value, name: &str) -> Result<String> {
     owner.str_at(name).map(Into::into).ok_or_else(|| missing(name))
+}
+
+/// Something else than a list must not count as an empty one.
+fn list<'v>(owner: &'v Value, name: &str, required: bool) -> Result<impl Iterator<Item = &'v Value>> {
+    if required && !owner.get(name).is_some_and(Value::is_array) {
+        return Err(missing(name));
+    }
+    Ok(owner.items(name))
 }
 
 /// The member `measurementTimes`, which may be missing.

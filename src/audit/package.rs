@@ -100,7 +100,11 @@ fn input_path(index: usize) -> String {
 }
 
 fn required<'a>(entries: &'a Entries, path: &str) -> Result<&'a [u8]> {
-    entries.get(path).map(Vec::as_slice).ok_or_else(|| Error::new(format!("Missing part of the evidence package: {path}")))
+    entries.get(path).map(Vec::as_slice).ok_or_else(|| missing(path))
+}
+
+fn missing(path: &str) -> Error {
+    Error::new(format!("Missing part of the evidence package: {path}"))
 }
 
 /// The manifest follows from the report and the actual parts. Paths a package
@@ -123,7 +127,8 @@ fn manifest(entries: &Entries, report: &VerificationReport) -> Result<Value> {
     for (role, path) in ARTIFACTS {
         match entries.get(path) {
             Some(data) => add(role, path, data),
-            None => ensure!(!matches!(role, "policy" | "report" | "reportJSON" | "decisionLog"), "Missing part of the evidence package: {path}"),
+            None if matches!(role, "policy" | "report" | "reportJSON" | "decisionLog") => return Err(missing(path)),
+            None => {}
         }
     }
     let (name, version) = report.software();
@@ -195,14 +200,16 @@ pub fn open_package(bytes: &[u8], trust: &PackageTrust) -> Result<EvidencePackag
     let report = VerificationReport::from_mcbor(raw)?;
     let manifest = manifest(&entries, &report)?;
     let expected = manifest.items("artifacts").len() + if is_signed { 3 } else { 2 };
-    ensure!(entries.len() == expected && payload == to_cbor(&manifest)? && required(&entries, MANIFEST_JSON)? == canonical(&manifest).as_bytes()
-            && required(&entries, REPORT_JSON)? == report.to_text().as_bytes(), "Unexpected parts of the evidence package, or not those of its report");
+    ensure!(entries.len() == expected && payload == to_cbor(&manifest)?
+            && required(&entries, MANIFEST_JSON)? == canonical(&manifest).as_bytes()
+            && required(&entries, REPORT_JSON)? == report.to_text().as_bytes(), "The parts of the package are not those of its report");
     let decision_log = decision_log(&report);
     ensure!(required(&entries, DECISIONS)? == decision_log.as_bytes(), "The decision log is not the one of the report");
     let policy = String::from_utf8(required(&entries, POLICY)?.to_vec()).map_err(|_| Error::new("The policy is not a text"))?;
     ensure!(canonical(&json::parse_without_duplicate_keys(&policy)?) == policy, "Non-canonical policy");
-    let trusted = report.as_json()["policy"].get("trust").map(|trust| trust.str_at("configurationSha256") == Some(&digest(policy.as_bytes())));
-    ensure!(trusted != Some(false), "The policy is not the one of the report");
+    let trust = report.as_json()["policy"].get("trust");
+    ensure!(trust.is_none_or(|trust| trust.str_at("configurationSha256") == Some(&digest(policy.as_bytes()))),
+            "The policy is not the one of the report");
     let (name, version) = report.software();
     let application = entries.get(APPLICATION).map(|bytes| ApplicationIdentity::parse(bytes, &Software::new(name, version))).transpose()?;
     let software = SoftwareEvidence {
@@ -218,6 +225,7 @@ pub fn open_package(bytes: &[u8], trust: &PackageTrust) -> Result<EvidencePackag
 
 /// By which policy a verification is repeated.
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)] // There is only one at a time.
 pub enum ReplayPolicy {
     /// The one of the reader.
     Own(VerificationPolicy),

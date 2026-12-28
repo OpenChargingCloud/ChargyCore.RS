@@ -24,14 +24,17 @@ pub mod uncertainty;
 
 pub use signatures::{signature_context, ReceiptKind};
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use crate::document_signatures::{canonical_object_hash, DocumentPublicKey, DocumentSignaturesStatus, DERIVED_MEMBERS};
 use crate::error::{bail, Result};
 use crate::json::{json, text_of, JsonExt, ObjectBuilder, Value};
-use crate::model::{text_enum, SessionOrigin};
+use crate::model::{text_enum, ReceiptScope, SessionOrigin};
 use crate::time::{parse_date, parse_instant, Offset};
 
 use clocks::Clock;
-use signatures::{check_signatures, Policy, SignatureCheck, Sources, COUNTERSIGNATURES};
+use signatures::{check_signatures, Policy, SignatureCheck, Sources, COUNTERSIGNATURES, SIGNATURES};
 
 pub(crate) struct Options<'a> {
     /// Keys of vehicles and other signers the application trusts.
@@ -139,6 +142,8 @@ struct Session<'a> {
     sources: Sources<'a>,
     trusted: Option<&'a [DocumentPublicKey]>,
     clocks: Vec<Clock<'a>>,
+    /// See [`SessionOrigin::receipt_scopes`].
+    scopes: RefCell<HashMap<String, ReceiptScope>>,
 }
 
 impl<'a> Session<'a> {
@@ -148,6 +153,7 @@ impl<'a> Session<'a> {
             sources: Sources::new(document, &origin.receipt_documents),
             trusted: (!trusted.is_empty()).then_some(trusted),
             clocks: Vec::new(),
+            scopes: RefCell::default(),
         };
         session.clocks = json.items("clockComparisons").enumerate().map(|(index, series)| Clock::verify(&session, series, index)).collect();
         session
@@ -159,10 +165,22 @@ impl<'a> Session<'a> {
         let signatures = check_signatures(&self.sources, self.trusted, receipt, pointer, policy, None);
         let countersignatures = (receipt.items(COUNTERSIGNATURES).len() > 0)
             .then(|| check_signatures(&self.sources, self.trusted, receipt, pointer, policy, Some(&signatures)));
-        ReceiptCheck { signatures, countersignatures }
+        let check = ReceiptCheck { signatures, countersignatures };
+        self.remember(pointer, &check);
+        check
+    }
+
+    /// `pointer` is the one of the receipt in the results.
+    fn remember(&self, pointer: &str, check: &ReceiptCheck) {
+        let mut scopes = self.scopes.borrow_mut();
+        for (list, check) in [(SIGNATURES, Some(&check.signatures)), (COUNTERSIGNATURES, check.countersignatures.as_ref())] {
+            let all = check.into_iter().flat_map(|check| &check.scopes).enumerate();
+            scopes.extend(all.map(|(index, scope)| (format!("{pointer}/{list}/{index}"), scope.clone())));
+        }
     }
 
     /// As [`Self::check_receipt`], for receipts the station does not countersign.
+    /// The caller has to [`Self::remember`] it.
     fn check_single(&self, receipt: &Value, pointer: &str, policy: &Policy<'_>) -> ReceiptCheck {
         ReceiptCheck { signatures: check_signatures(&self.sources, self.trusted, receipt, pointer, policy, None), countersignatures: None }
     }
@@ -291,9 +309,10 @@ fn has_certificates(certificates: &Value) -> bool {
         || filled("stationMeters") || filled("evMeters")
 }
 
-/// `None` when the session has no data of a vehicle. `document` declares the
-/// keys and the vehicles.
-pub(crate) fn verify_session(json: &Value, document: &Value, origin: &SessionOrigin, options: &Options<'_>) -> Option<Value> {
+/// The result, and what its receipts state. `None` when the session has no data
+/// of a vehicle. `document` declares the keys and the vehicles.
+pub(crate) fn verify_session(json: &Value, document: &Value, origin: &SessionOrigin,
+                             options: &Options<'_>) -> Option<(Value, HashMap<String, ReceiptScope>)> {
     let any = |key: &str| json.items(key).len() > 0;
     let certificates = options.certificates.as_ref();
     let relevant_certificates = certificates.filter(|certificates| has_certificates(certificates));
@@ -325,7 +344,7 @@ pub(crate) fn verify_session(json: &Value, document: &Value, origin: &SessionOri
     let status = session.clocks.iter().map(|clock| clock.status).chain(measurements.iter().map(|series| series.status))
         .chain(parts.filter_map(|part| part.str_at("status")?.parse().ok()))
         .max().unwrap_or(Status::Valid);
-    Some(ObjectBuilder::new()
+    let result = ObjectBuilder::new()
         .set("status", findings.worsen(status))
         .opt("electricVehicleId", vehicle_id.cloned())
         .opt("vehicleResolved", vehicle_resolved)
@@ -338,7 +357,8 @@ pub(crate) fn verify_session(json: &Value, document: &Value, origin: &SessionOri
         .opt("reconciliationResult", reconciliation)
         .opt("dccVerification", relevant_certificates.cloned())
         .set("findings", findings.to_json())
-        .build())
+        .build();
+    Some((result, session.scopes.into_inner()))
 }
 
 /// The result about a session in short, for a list of sessions. `certificates`

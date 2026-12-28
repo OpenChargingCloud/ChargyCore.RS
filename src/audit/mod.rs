@@ -28,6 +28,8 @@ mod quorum;
 mod report;
 mod rfc3161;
 mod rounds;
+#[cfg(test)]
+mod tests;
 mod timestamps;
 
 pub use cose::key_id;
@@ -37,16 +39,15 @@ pub use endorsement::{
     ENDORSEMENT_CONTEXT, MAX_ENDORSEMENT_SIZE,
 };
 pub use endorsements::{
-    add_endorsement, create_endorsement, preview_endorsement, ApplicationCheck, EndorsementAssessment, EndorsementInput,
-    EndorsementSignature, ReplayRecord,
+    add_endorsement, create_endorsement, preview_endorsement, verify_endorsements, ApplicationCheck, EndorsementAssessment,
+    EndorsementInput, EndorsementSignature, ReplayRecord,
 };
 pub use history::HistoricalStatus;
 pub use identity::{
     application_artifact, build_digest, ApplicationIdentity, ApplicationRelease, Software, APPLICATION_IDENTITY_CONTEXT,
     MAX_APPLICATION_ARTIFACTS, MAX_APPLICATION_COMPONENTS,
 };
-
-pub use long_term::{LongTermOptions, LongTermReport, LONG_TERM_REPORT_CONTENT_TYPE};
+pub use long_term::{verify_long_term, LongTermOptions, LongTermReport, LONG_TERM_REPORT_CONTENT_TYPE};
 pub use package::{
     create_package, open_package, report_differences, reproduce_package, EvidencePackage, PackageOptions, PackageTrust, ReplayPolicy,
     Reproduction, SoftwareEvidence, MANIFEST_CONTENT_TYPE,

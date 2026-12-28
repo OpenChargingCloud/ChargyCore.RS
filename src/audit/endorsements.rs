@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use vanaheimr_cose::CoseKey;
 
 use crate::error::{bail, Result};
-use crate::json::{self, json, Value};
+use crate::json::{json, Value};
 use crate::model::text_enum;
 
 use super::endorsement::{
@@ -21,7 +21,7 @@ use super::endorsement::{
 };
 use super::identity::{ApplicationIdentity, Software};
 use super::rounds::{append_endorsement, TimeArchive};
-use super::{cose, Digest};
+use super::{cose, Digest, VerificationReport};
 
 /// The result of a verification that was repeated in this process. There is no
 /// way to create one from outside, because an endorsement vouches for it.
@@ -142,8 +142,8 @@ pub fn create_endorsement(archive: &[u8], input: &EndorsementInput<'_>, key: &Co
 /// Adds a signed endorsement. An endorsement that refuses the findings needs
 /// the `report` its signer obtained. Whether the signer can be trusted is not
 /// checked here.
-pub fn add_endorsement(archive: &[u8], endorsement: &[u8], report: Option<&Value>) -> Result<Vec<u8>> {
-    append_endorsement(archive, endorsement, report.map(json::canonical).as_deref().map(str::as_bytes))
+pub fn add_endorsement(archive: &[u8], endorsement: &[u8], report: Option<&VerificationReport>) -> Result<Vec<u8>> {
+    append_endorsement(archive, endorsement, report.map(VerificationReport::to_text).as_deref().map(str::as_bytes))
 }
 
 text_enum! {
@@ -164,7 +164,7 @@ pub struct EndorsementAssessment {
     /// What the signer says. Nothing but a claim unless the signature is verified.
     pub claim: Endorsement,
     /// The report the signer obtained, exactly the one the claim refers to.
-    pub report: Option<Value>,
+    pub report: Option<VerificationReport>,
     /// The serial time stamps that prove the endorsement existed, by index.
     pub covering_timestamps: Vec<usize>,
     /// The time rounds that do.
@@ -175,18 +175,14 @@ impl EndorsementAssessment {
     pub fn to_json(&self) -> Value {
         json!({
             "position": self.position, "keyId": self.key_id, "signature": self.signature.as_str(), "algorithm": self.algorithm,
-            "claim": self.claim.as_json(), "report": self.report, "coveringTimestamps": self.covering_timestamps,
-            "coveringTimeRounds": self.covering_time_rounds,
+            "claim": self.claim.as_json(), "report": self.report.as_ref().map(VerificationReport::as_json),
+            "coveringTimestamps": self.covering_timestamps, "coveringTimeRounds": self.covering_time_rounds,
         })
     }
 }
 
-/// `endorsers` are the keys the reader trusts in a role. `read_report` checks
-/// the text of a verification report and returns it.
-// Becomes public together with the reader for reports.
-#[allow(dead_code)]
-pub(crate) fn verify_endorsements(archive: &[u8], endorsers: &[(EndorsementRole, CoseKey)],
-                                  read_report: impl Fn(&str) -> Result<Value>) -> Result<Vec<EndorsementAssessment>> {
+/// `endorsers` are the keys the reader trusts in a role.
+pub fn verify_endorsements(archive: &[u8], endorsers: &[(EndorsementRole, CoseKey)]) -> Result<Vec<EndorsementAssessment>> {
     let mut trusted: HashMap<String, (&CoseKey, Vec<EndorsementRole>)> = HashMap::new();
     for (role, key) in endorsers {
         if key.algorithm.is_none() {
@@ -220,7 +216,7 @@ pub(crate) fn verify_endorsements(archive: &[u8], endorsers: &[(EndorsementRole,
         Ok(EndorsementAssessment {
             position: if after_rounds { serial + stored.position } else { stored.position },
             key_id: envelope.key_id.clone(), signature, algorithm, claim: envelope.endorsement.clone(),
-            report: stored.report.as_deref().map(|report| read_stored_report(report, &read_report)).transpose()?,
+            report: stored.report.as_deref().map(read_stored_report).transpose()?,
             covering_timestamps: match after_rounds {
                 true => Vec::new(),
                 false => later(&mut archive.serial.timestamps.iter().map(|stamp| stamp.position)),
@@ -233,10 +229,10 @@ pub(crate) fn verify_endorsements(archive: &[u8], endorsers: &[(EndorsementRole,
     }).collect()
 }
 
-fn read_stored_report(bytes: &[u8], read: impl Fn(&str) -> Result<Value>) -> Result<Value> {
+fn read_stored_report(bytes: &[u8]) -> Result<VerificationReport> {
     if let Ok(text) = std::str::from_utf8(bytes) {
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-        if let Some(report) = read(text).ok().filter(|report| json::canonical(report) == text) {
+        if let Some(report) = VerificationReport::parse(text).ok().filter(|report| report.to_text() == text) {
             return Ok(report);
         }
     }
@@ -247,15 +243,14 @@ fn read_stored_report(bytes: &[u8], read: impl Fn(&str) -> Result<Value>) -> Res
 mod tests {
     use super::*;
     use crate::audit::testing::{key, package, public};
-    use crate::audit::{append_time_round, append_timestamp, time_round_request, timestamp_request};
+    use crate::audit::{
+        append_time_round, append_timestamp, reproduce_package, time_round_request, timestamp_request, PackageTrust, ReplayPolicy,
+        Reproduction, VerificationPolicy,
+    };
 
-    fn replay(package: &[u8]) -> ReplayRecord {
-        let sha256 = |text: &str| Digest::Sha256.hex(text.as_bytes());
-        ReplayRecord {
-            package_sha512: Digest::Sha512.hex(package), reproduced: true, report_matches: true, policy_matches: true, findings_match: true,
-            original_report_sha256: sha256("{}"), actual_report_sha256: sha256("{}"), policy_sha256: sha256("policy"),
-            manifest_signature: ManifestSignature::Verified, implementation: Software::this(),
-        }
+    fn replay(package: &[u8], policy: VerificationPolicy) -> Reproduction {
+        let trust = PackageTrust { manifest_key: Some(public(3)), ..PackageTrust::default() };
+        reproduce_package(package, &trust, &ReplayPolicy::Own(policy)).unwrap()
     }
 
     fn input(role: EndorsementRole) -> EndorsementInput<'static> {
@@ -263,15 +258,12 @@ mod tests {
                            claimed_at: Some(1_700_000_000_000) }
     }
 
-    fn verify(archive: &[u8], endorsers: &[(EndorsementRole, CoseKey)]) -> Result<Vec<EndorsementAssessment>> {
-        verify_endorsements(archive, endorsers, json::parse)
-    }
-
     #[test]
     fn endorsements_state_what_the_signer_did() {
         let package = package();
-        let replay = replay(&package);
-        let replayed = EndorsementInput { replay: Some(&replay), ..input(EndorsementRole::Service) };
+        let reproduction = replay(&package, VerificationPolicy::default());
+        let replay = reproduction.record();
+        let replayed = EndorsementInput { replay: Some(replay), ..input(EndorsementRole::Service) };
         let claim = preview_endorsement(&package, &replayed).unwrap();
         assert!(claim.is_replay());
         assert_eq!(claim.as_json()["replay"]["implementation"]["name"], "ChargyCore.RS");
@@ -295,18 +287,18 @@ mod tests {
         use {EndorsementRole as Role, EndorsementSignature as Signature};
         let package = package();
         let archive = add_endorsement(&package, &create_endorsement(&package, &input(Role::Officer), &key(5)).unwrap(), None).unwrap();
-        let signature = |endorsers: &[(Role, CoseKey)]| verify(&archive, endorsers).unwrap()[0].signature;
+        let signature = |endorsers: &[(Role, CoseKey)]| verify_endorsements(&archive, endorsers).unwrap()[0].signature;
         assert_eq!(signature(&[]), Signature::UnknownSigner);
         assert_eq!(signature(&[(Role::Officer, public(4))]), Signature::UnknownSigner);
         assert_eq!(signature(&[(Role::Service, public(5))]), Signature::RoleMismatch);
         assert_eq!(signature(&[(Role::Service, public(5)), (Role::Officer, public(5))]), Signature::Verified);
-        assert!(verify(&archive, &[(Role::Officer, public(5)), (Role::Officer, public(5))]).is_err());
+        assert!(verify_endorsements(&archive, &[(Role::Officer, public(5)), (Role::Officer, public(5))]).is_err());
 
         // The key identifier alone proves nothing.
         let mut forged = create_endorsement(&package, &input(Role::Officer), &key(5)).unwrap();
         *forged.last_mut().unwrap() ^= 1;
         let archive = add_endorsement(&package, &forged, None).unwrap();
-        let assessment = &verify(&archive, &[(Role::Officer, public(5))]).unwrap()[0];
+        let assessment = &verify_endorsements(&archive, &[(Role::Officer, public(5))]).unwrap()[0];
         assert_eq!((assessment.signature, assessment.algorithm), (Signature::InvalidSignature, None));
     }
 
@@ -325,7 +317,7 @@ mod tests {
                                        &timestamp_request(&archive, Digest::Sha384).unwrap().sign(1000, &key(4)).unwrap()).unwrap();
         let archive = round(&endorse(&archive, 6));
         let archive = round(&endorse(&archive, 7));
-        let covered: Vec<_> = verify(&archive, &[]).unwrap().into_iter()
+        let covered: Vec<_> = verify_endorsements(&archive, &[]).unwrap().into_iter()
             .map(|e| (e.position, e.covering_timestamps, e.covering_time_rounds)).collect();
         assert_eq!(covered, [(0, vec![0], vec![0, 1]), (2, vec![], vec![0, 1]), (4, vec![], vec![1])]);
     }
@@ -333,15 +325,14 @@ mod tests {
     #[test]
     fn refusals_carry_their_report() {
         let package = package();
-        let report = json!({ "result": "other" });
-        let refusal = ReplayRecord { reproduced: false, report_matches: false, findings_match: false,
-                                     actual_report_sha256: Digest::Sha256.hex(json::canonical(&report).as_bytes()), ..replay(&package) };
-        let input = EndorsementInput { replay: Some(&refusal), ..input(EndorsementRole::Service) };
+        // Another policy, therefore other findings.
+        let refusal = replay(&package, VerificationPolicy { ev_public_keys: Some(json!([])), ..VerificationPolicy::default() });
+        assert!(!refusal.record().findings_match());
+        let input = EndorsementInput { replay: Some(refusal.record()), ..input(EndorsementRole::Service) };
         let endorsement = create_endorsement(&package, &input, &key(5)).unwrap();
         assert!(add_endorsement(&package, &endorsement, None).is_err());
-        assert!(add_endorsement(&package, &endorsement, Some(&json!({}))).is_err());
-        let archive = add_endorsement(&package, &endorsement, Some(&report)).unwrap();
-        assert_eq!(verify(&archive, &[]).unwrap()[0].report, Some(report));
-        assert!(verify_endorsements(&archive, &[], |_| bail!("no report")).is_err());
+        assert!(add_endorsement(&package, &endorsement, Some(&refusal.original_report)).is_err());
+        let archive = add_endorsement(&package, &endorsement, Some(&refusal.actual_report)).unwrap();
+        assert_eq!(verify_endorsements(&archive, &[]).unwrap()[0].report, Some(refusal.actual_report));
     }
 }

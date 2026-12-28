@@ -19,7 +19,7 @@ use crate::document_signatures::{
     DocumentSignatureStatus, DocumentSignaturesResult, DocumentSignaturesStatus,
 };
 use crate::json::{canonical, json, JsonExt, ObjectBuilder, Value};
-use crate::model::text_enum;
+use crate::model::{text_enum, ReceiptScope};
 
 /// The keys and vehicles a document declares.
 pub(super) struct Source<'a> {
@@ -210,6 +210,8 @@ struct Assessment {
 pub(super) struct SignatureCheck {
     pub result: DocumentSignaturesResult,
     assessments: Vec<Assessment>,
+    /// One for each signature, for a later look at its history.
+    pub scopes: Vec<ReceiptScope>,
 }
 
 impl SignatureCheck {
@@ -252,10 +254,12 @@ pub(super) const COUNTERSIGNATURES: &str = "stationCountersignatures";
 pub(super) fn check_signatures(sources: &Sources<'_>, trusted: Option<&[DocumentPublicKey]>, receipt: &Value, pointer: &str,
                                policy: &Policy<'_>, primary: Option<&SignatureCheck>) -> SignatureCheck {
     let property = if primary.is_some() { COUNTERSIGNATURES } else { SIGNATURES };
+    let issued = if policy.kind == ReceiptKind::ScheduledReading { "issuedAt" } else { "timestamp" };
     let entries = receipt.arr_at(property).map_or(&[][..], Vec::as_slice);
     let mut check = SignatureCheck {
         result: DocumentSignaturesResult { status: DocumentSignaturesStatus::Unsigned, signatures: Vec::new() },
         assessments: Vec::new(),
+        scopes: Vec::new(),
     };
     for (index, entry) in entries.iter().enumerate() {
         let source = sources.of(&format!("{pointer}/{property}/{index}"));
@@ -338,6 +342,10 @@ pub(super) fn check_signatures(sources: &Sources<'_>, trusted: Option<&[Document
         } else {
             Authorization::Unproven
         };
+        check.scopes.push(ReceiptScope {
+            profile: policy.kind.to_string(), role: if primary.is_some() { "stationCountersignature" } else { party.as_str() },
+            subject: subject.map(Into::into), timestamp: receipt.str_at(issued).map(Into::into), material: signature.material.clone(),
+        });
         check.assessments.push(Assessment { covered, context_bound, issuer_bound, authorization, findings });
         check.result.signatures.push(signature);
     }

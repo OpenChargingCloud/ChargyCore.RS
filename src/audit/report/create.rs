@@ -69,7 +69,8 @@ impl LocalReport {
 
 /// Verifies the files and reports about it.
 pub fn create_report(files: &[InputFile], options: &ReportOptions) -> Result<LocalReport> {
-    run(files, &options.policy, options.created_at.map(to_iso_string).as_deref(), if options.audit { Target::Audit } else { Target::Lowest })
+    let target = if options.audit { Target::Audit } else { Target::Lowest };
+    run(files, &options.policy, options.created_at.map(to_iso_string).as_deref(), target)
 }
 
 /// Repeats the verification behind a report, with the policy of the caller and
@@ -133,8 +134,9 @@ fn run(files: &[InputFile], policy: &VerificationPolicy, created_at: Option<&str
     if let Some(balance) = balance {
         let list = |name: &str| balance.get(name).filter(|list| !list.is_null()).cloned().unwrap_or_else(|| json!([]));
         described["energyBalance"] = json!({
-            "tolerance": balance["tolerance"], "coverageFactor": balance["coverageFactor"], "unlistedCorrelations": balance["unlistedCorrelations"],
-            "correlations": list("correlations"), "quantization": list("quantization"), "alignmentUncertainty": balance["alignmentUncertainty"],
+            "tolerance": balance["tolerance"], "coverageFactor": balance["coverageFactor"],
+            "unlistedCorrelations": balance["unlistedCorrelations"], "correlations": list("correlations"),
+            "quantization": list("quantization"), "alignmentUncertainty": balance["alignmentUncertainty"],
         });
     }
     if let Some(digest) = policy.meter_key_digest() {
@@ -208,6 +210,17 @@ fn unique_codes(findings: &Value) -> Vec<&str> {
     })
 }
 
+/// The codes about all certificates of a session.
+fn certificate_codes(result: &Value) -> Vec<&str> {
+    let meters = ["stationMeters", "evMeters"].into_iter().flat_map(|list| {
+        let mut meters: Vec<_> = result.obj_at(list).into_iter().flatten().collect();
+        meters.sort_by_key(|(id, _)| *id);
+        meters
+    });
+    let balances = ["chargeBalance", "dischargeBalance"].into_iter().map(|balance| &result[balance]);
+    std::iter::once(result).chain(meters.map(|(_, meter)| meter)).chain(balances).flat_map(|part| codes(&part["findings"])).collect()
+}
+
 fn describe_session(session: Session<'_>, parts: Parts) -> Result<Value> {
     let Session { json, origin } = session;
     let result = &json["verificationResult"];
@@ -217,7 +230,7 @@ fn describe_session(session: Session<'_>, parts: Parts) -> Result<Value> {
     let vehicle_codes = if vehicle.is_null() {
         json!([])
     } else {
-        session_summary(vehicle, certificates.map(|result| json!({ "findingCodes": unique_codes(&result["findings"]) })))["findingCodes"].take()
+        session_summary(vehicle, certificates.map(|result| json!({ "findingCodes": certificate_codes(result) })))["findingCodes"].take()
     };
     let mut hashes = HashMap::new();
     let mut described = json!({
