@@ -220,8 +220,11 @@ fn standard_uncertainty(term: &EnergyTerm, value: &Decimal) -> Option<Fraction> 
     let factor = scalar(&term.coverage_factor).filter(|k| k.numerator.is_positive())?;
     let uncertainty = term.uncertainty.as_deref()?;
     let expanded = match uncertainty.strip_suffix(" %") {
-        Some(percent) => Fraction::from(&value.abs()).mul(&scalar(percent)?).div(&Fraction::integer(100)),
-        None => (&energy(uncertainty)?).into(),
+        Some(percent) => {
+            let percent = scalar(percent).filter(|percent| !percent.numerator.is_negative())?;
+            Fraction::from(&value.abs()).mul(&percent).div(&Fraction::integer(100))
+        }
+        None => Fraction::from(&energy(uncertainty)?),
     };
     (!expanded.numerator.is_negative()).then(|| expanded.div(&factor))
 }
@@ -378,7 +381,8 @@ mod tests {
     }
 
     fn correlated(pairs: &[(&str, &str, &str)]) -> BalancePolicy {
-        let correlations = pairs.iter().map(|(a, b, rho)| Correlation { a: a.to_string(), b: b.to_string(), rho: rho.to_string() }).collect();
+        let correlations = pairs.iter()
+            .map(|(a, b, rho)| Correlation { a: a.to_string(), b: b.to_string(), rho: rho.to_string() }).collect();
         BalancePolicy { correlations, ..policy() }
     }
 

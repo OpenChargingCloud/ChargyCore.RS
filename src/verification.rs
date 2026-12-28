@@ -30,6 +30,7 @@ pub(crate) struct DetachedKeys {
 /// Every series must be a list of readings, or nothing can be verified.
 fn check_structure(record: &Value) -> Result<()> {
     for session in record.items("chargingSessions") {
+        ev::check_structure(session)?;
         match session.get("measurements") {
             None | Some(Value::Null) => {}
             Some(Value::Array(series)) => {
@@ -90,6 +91,9 @@ fn verify_session(chargy: &Chargy, verifier: &Verifier<'_>, session: &mut Value,
     origin.verified_by.clear();
     origin.signature = None;
     origin.reading_signatures.clear();
+    origin.reading_scopes.clear();
+    origin.receipt_scopes.clear();
+    origin.checkpoints.clear();
     let mut station = formats::verify_session(verifier, session, origin);
     if ambiguous_keys {
         station.errors.push(Issue::new(i18n.multilanguage("Conflicting detached public keys"), Level::High).with_code("AMBIGUOUS_EXTERNAL_KEY"));

@@ -31,6 +31,7 @@ pub use session::{verify_historical_session, verify_session_with_meter_key, Boun
 pub use signed_key::{check_meter_key_signature, MeterKeySignature};
 pub use trust::{association_failure, DocumentCheck, MeterKeyEvidence, MeterKeySource, MeterKeyTrustStatus};
 pub(crate) use embedded::{find_proofs, EmbeddedProof};
+pub(crate) use session::material as session_material;
 
 use crate::i18n::I18n;
 use crate::json::{JsonExt, Value};

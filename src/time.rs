@@ -170,12 +170,27 @@ pub fn to_iso_string(unix_milliseconds: i64) -> String {
 /// ISO 8601 without a fraction, in the given offset. `Z` for the offset zero.
 pub fn format_unix_timestamp(unix_seconds: i64, offset_minutes: i64) -> String {
     let shifted = unix_seconds + offset_minutes * 60;
-    let text = &to_iso_string(shifted * 1_000)[..19];
+    let text = to_iso_string(shifted * 1_000);
+    let text = text.trim_end_matches(".000Z");
     if offset_minutes == 0 {
         return format!("{text}Z");
     }
     let sign = if offset_minutes > 0 { '+' } else { '-' };
     format!("{text}{sign}{:02}:{:02}", offset_minutes.abs() / 60, offset_minutes.abs() % 60)
+}
+
+/// The same for a number from JSON. Without a usable number the text is
+/// `Invalid date`.
+pub fn format_timestamp(unix_seconds: Option<f64>, offset_minutes: f64) -> String {
+    /// The range of a JavaScript `Date`.
+    const MAX_SECONDS: f64 = 8.64e12;
+    let offset = if offset_minutes.is_finite() { offset_minutes.trunc() } else { 0.0 };
+    match unix_seconds {
+        Some(seconds) if offset.abs() <= MAX_SECONDS && (seconds + offset * 60.0).abs() <= MAX_SECONDS => {
+            format_unix_timestamp(seconds.floor() as i64, offset as i64)
+        }
+        _ => "Invalid date".into(),
+    }
 }
 
 #[cfg(test)]

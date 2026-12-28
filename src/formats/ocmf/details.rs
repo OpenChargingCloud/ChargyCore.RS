@@ -81,8 +81,9 @@ fn shown_key(header: &str, key: &Value) -> Value {
         return json!({ "header": header, "kind": "plain", "value": text });
     }
     let part = |name: &str| groups_or(key.str_at(name).unwrap_or_default(), "-");
+    let algorithm = algorithm_name(key.get("algorithm")).unwrap_or_default();
     json!({
-        "header": format!("{header} ({}, {})", algorithm_name(key.get("algorithm")).unwrap_or_default(), key.str_at("encoding").unwrap_or("-")),
+        "header": format!("{header} ({algorithm}, {})", key.str_at("encoding").unwrap_or("-")),
         "kind": "derXY",
         "value": part("value"),
         "x": part("x"),

@@ -16,11 +16,13 @@ mod place;
 mod record;
 mod signature;
 mod tariff;
+#[cfg(test)]
+mod tests;
 mod transactions;
 mod verify;
 
 pub(crate) use details::details;
-pub(crate) use keys::{profile_key, ProfileKey};
+pub(crate) use keys::profile_key;
 pub use tariff::parse_ocmf_tariff_texts;
 pub(crate) use verify::{same_signed_reading, verify};
 
@@ -33,6 +35,7 @@ use self::document::Document;
 use self::signature::{check_any, Candidate};
 use super::parsed;
 use crate::i18n::I18n;
+use crate::import::trim;
 use crate::json::{json, stringify, JsonExt, Value};
 use crate::model::{push, Issue, Level, Parsed, SessionCryptoResult, SessionVerificationResult};
 
@@ -86,7 +89,9 @@ fn finish(i18n: &I18n, import: Result<Import, SessionCryptoResult>) -> Parsed {
     parsed(i18n, record)
 }
 
-fn import_with(i18n: &I18n, texts: &[&str], keys: &[ExternalKey<'_>], container: &Value, exact: bool) -> Result<Import, SessionCryptoResult> {
+fn import_with(i18n: &I18n, texts: &[&str], keys: &[ExternalKey<'_>], container: &Value, exact: bool)
+    -> Result<Import, SessionCryptoResult>
+{
     let values: Vec<(Value, Option<&str>)> = keys.iter().filter_map(|key| Some((key.value?.into(), key.encoding))).collect();
     let candidates: Vec<Candidate<'_>> = values.iter().map(|(key, encoding)| Candidate { key, encoding: *encoding }).collect();
     let mut import = import(i18n, texts, &candidates, container, exact)?;
@@ -98,13 +103,17 @@ fn import_with(i18n: &I18n, texts: &[&str], keys: &[ExternalKey<'_>], container:
     Ok(import)
 }
 
-fn import(i18n: &I18n, texts: &[&str], candidates: &[Candidate<'_>], container: &Value, exact: bool) -> Result<Import, SessionCryptoResult> {
+fn import(i18n: &I18n, texts: &[&str], candidates: &[Candidate<'_>], container: &Value, exact: bool)
+    -> Result<Import, SessionCryptoResult>
+{
     let unreadable = |reason: &str| invalid(i18n, &(i18n.localized("The given OCMF data could not be parsed") + reason));
     if texts.is_empty() {
         return Err(unreadable("!"));
     }
     let mut documents = document::read(&texts.join("\n")).map_err(|e| unreadable(&format!(": {e}")))?;
-    let expansion = documents.iter().fold(0usize, |sum, document| sum.saturating_add(document.raw.len() * document.payload.items("RD").len()));
+    let expansion = documents.iter()
+        .map(|document| document.raw.len().saturating_mul(document.payload.items("RD").len()))
+        .fold(0, usize::saturating_add);
     if expansion > MAX_EXPANSION {
         return Err(unreadable(": Too many meter readings in one document!"));
     }
@@ -150,11 +159,6 @@ fn import(i18n: &I18n, texts: &[&str], candidates: &[Candidate<'_>], container: 
 
 fn invalid(i18n: &I18n, message: &str) -> SessionCryptoResult {
     i18n.failure(SessionVerificationResult::InvalidSessionFormat, message)
-}
-
-/// White space as JavaScript defines it.
-fn trim(text: &str) -> &str {
-    text.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
 }
 
 /// A file can hold several charging sessions, also of the same user at the

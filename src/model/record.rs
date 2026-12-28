@@ -12,7 +12,9 @@ use crate::devices::Devices;
 use crate::error::Result;
 use crate::json::{json, JsonExt, Object, Value};
 use crate::meter_keys::EmbeddedProof;
-use crate::model::{SessionCryptoResult, SessionVerificationResult, VerificationResult};
+use crate::model::{
+    CheckpointReplay, ReceiptScope, SessionCryptoResult, SessionVerificationResult, SignatureMaterial, SignedScope, VerificationResult,
+};
 
 /// A file as it arrived.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -39,17 +41,6 @@ impl InputFile {
     }
 }
 
-/// What a valid signature was made with. Only a verifier creates it, a file
-/// cannot claim it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SignatureMaterial {
-    pub profile: String,
-    pub algorithm: String,
-    /// SHA-256 of the public key.
-    pub key_id: String,
-    pub payload_sha256: String,
-}
-
 /// Facts about a session that are not part of the document, so that no input
 /// file can state them.
 #[derive(Debug, Clone, Default)]
@@ -72,6 +63,13 @@ pub struct SessionOrigin {
     pub signature: Option<SignatureMaterial>,
     /// Set for signed readings, by index of the measurement and the value.
     pub reading_signatures: HashMap<(usize, usize), SignatureMaterial>,
+    /// What the signatures of readings say about the meter, by the same index.
+    pub reading_scopes: HashMap<(usize, usize), SignedScope>,
+    /// By JSON pointer to the signature inside the session, for example
+    /// `/evConfirmations/0/signatures/1`.
+    pub receipt_scopes: HashMap<String, ReceiptScope>,
+    /// By index in `proofChecks` and in its `publications`.
+    pub checkpoints: HashMap<(usize, usize), Arc<dyn CheckpointReplay>>,
 }
 
 impl SessionOrigin {
@@ -131,7 +129,8 @@ impl Record {
     }
 
     /// The working copy for a verification: readings as plain decimals, all
-    /// other members exactly as in the document.
+    /// other members exactly as in the document. `NaN` marks a reading its
+    /// container did not state. It never has an energy.
     pub(crate) fn verification_copy(&self) -> Result<Self> {
         let mut copy = self.clone();
         let mut failure = Ok(());
@@ -140,6 +139,7 @@ impl Record {
                 Ok(value) => {
                     reading.insert("value".into(), value.into());
                 }
+                Err(_) if reading.get("value").and_then(Value::as_str) == Some("NaN") => {}
                 Err(e) => failure = Err(e),
             });
         }
