@@ -45,7 +45,10 @@ pub(super) fn parse(text: &str) -> Option<Tariff> {
                 .set("blockingFeeStartMinute", number(minute)),
             json!([
                 { "price_components": [flat(start)?, price("ENERGY", energy, 1, 1)?] },
-                { "price_components": [price("PARKING_TIME", blocking, 60, 60)?], "restrictions": { "min_duration": number(minute * 60.0) } },
+                {
+                    "price_components": [price("PARKING_TIME", blocking, 60, 60)?],
+                    "restrictions": { "min_duration": number(minute * 60.0) },
+                },
             ]),
         ),
         ("002", &[start, energy, blocking]) => (

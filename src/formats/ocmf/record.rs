@@ -35,7 +35,7 @@ fn is_optional_string(value: Option<&Value>) -> bool {
 
 /// `Number(text)` of JavaScript, when the result is finite.
 fn javascript_number(text: &str) -> Option<f64> {
-    let text = super::trim(text);
+    let text = crate::import::trim(text);
     let radix = match text.get(..2).unwrap_or_default() {
         "0x" | "0X" => 16,
         "0o" | "0O" => 8,
@@ -199,7 +199,8 @@ fn status(valid: bool) -> SessionVerificationResult {
 pub(super) fn build(i18n: &I18n, documents: &[Document], session: &[usize], container: &Value) -> Result<Value> {
     let invalid = |message: &str| super::invalid(i18n, message);
     let broken = |reason: &str| invalid(&format!("Invalid OCMF data: {reason}"));
-    let payload = &session.first().and_then(|first| documents.get(*first)).ok_or_else(|| broken("Missing first OCMF JSON document"))?.payload;
+    let first = session.first().and_then(|first| documents.get(*first));
+    let payload = &first.ok_or_else(|| broken("Missing first OCMF JSON document"))?.payload;
     let field = |name: &str| payload.get(name);
     let present = |name: &str| field(name).filter(|value| !value.is_null());
     // OCMF 0.1 has other names for some fields.
@@ -208,7 +209,7 @@ pub(super) fn build(i18n: &I18n, documents: &[Document], session: &[usize], cont
     // Some gateways only state their own serial number.
     let meter_id = present("MS").or_else(|| field("GS"));
 
-    let has_place = payload.str_at("CI").is_some_and(|id| !super::trim(id).is_empty());
+    let has_place = payload.str_at("CI").is_some_and(|id| !crate::import::trim(id).is_empty());
     if field("LC") == Some(&Value::Null) || (has_place && !is_optional_string(field("CT"))) {
         return Err(broken("Unexpected type of a field"));
     }
@@ -226,7 +227,7 @@ pub(super) fn build(i18n: &I18n, documents: &[Document], session: &[usize], cont
         return Err(SessionCryptoResult::new(SessionVerificationResult::InvalidSessionFormat));
     };
     pagination(payload).map_err(invalid)?;
-    if payload.arr_at("RD").is_some_and(Vec::is_empty) {
+    if [json!([]), json!("")].iter().any(|empty| field("RD") == Some(empty)) {
         return Err(invalid("Each OCMF data set must have at least one meter reading!"));
     }
 
@@ -235,7 +236,12 @@ pub(super) fn build(i18n: &I18n, documents: &[Document], session: &[usize], cont
         let document = &documents[index];
         // Every document has a number of its own.
         let page = pagination(&document.payload).map_err(invalid)?;
-        let readings = document.payload.arr_at("RD").ok_or_else(|| broken("RD is not iterable"))?;
+        let readings = match document.payload.get("RD") {
+            Some(Value::Array(readings)) => readings.as_slice(),
+            // A text has no readings, but does not make the others unreadable.
+            Some(Value::String(_)) => &[],
+            _ => return Err(broken("RD is not iterable")),
+        };
         for reading in effective_readings(readings) {
             measurements.add(meter_id, &reading, page, (index, document)).map_err(|message| invalid(&message))?;
         }
@@ -278,7 +284,8 @@ pub(super) fn build(i18n: &I18n, documents: &[Document], session: &[usize], cont
         .opt("Connector", place.connector)
         .build();
     let ocmf = [
-        ("formatVersion", field("FV")), ("gatewayInformation", gateway), ("gatewaySerial", field("GS")), ("gatewayVersion", gateway_version),
+        ("formatVersion", field("FV")), ("gatewayInformation", gateway), ("gatewaySerial", field("GS")),
+        ("gatewayVersion", gateway_version),
         ("meterVendor", field("MV")), ("meterModel", field("MM")), ("meterSerial", field("MS")), ("meterFirmware", field("MF")),
         ("tariffText", field("TT")), ("tariffTextInterpretation", interpretation.as_ref()), ("controllerFirmwareVersion", field("CF")),
         ("lossCompensation", field("LC")), ("chargePointIdentificationType", field("CT")), ("chargePointIdentification", field("CI")),
@@ -322,14 +329,14 @@ pub(super) fn combine(records: &[Value]) -> Value {
         for list in ["chargingTariffs", "chargingStations", "warnings"] {
             let values = distinct(records.iter().flat_map(|record| record.items(list)));
             if values.is_empty() {
-                members.remove(list);
+                members.shift_remove(list);
             } else {
                 members.insert(list.into(), values.into());
             }
         }
         let contracts = distinct(records.iter().filter_map(|record| record.get("contract")));
         if contracts.len() > 1 {
-            members.remove("contract");
+            members.shift_remove("contract");
             members.insert("contracts".into(), contracts.into());
         }
         if let Some(fields) = members.get_mut("ocmf").and_then(Value::as_object_mut) {

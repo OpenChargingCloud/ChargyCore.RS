@@ -33,7 +33,9 @@ pub(crate) fn verify(verifier: &Verifier<'_>, session: &mut Value, _origin: &mut
             for reading in 0..count {
                 if let Some((result, document)) = originals.verify(&session["measurements"][index], reading) {
                     let reading = &mut session["measurements"][index]["values"][reading];
-                    reading["result"] = result;
+                    if let Some(result) = result {
+                        reading["result"] = result;
+                    }
                     if let Some(document) = document {
                         reading["ocmfDocument"] = document;
                     }
@@ -101,14 +103,19 @@ impl Originals<'_> {
     }
 
     /// The result of a reading, and the document as it was read now. `None`
-    /// when the reading has a result, or when there is nothing to verify.
-    fn verify(&mut self, measurement: &Value, index: usize) -> Option<(Value, Option<Value>)> {
+    /// when the reading has a result, or when there is nothing to verify. An
+    /// empty list of keys gives no result, but the document is replaced, so
+    /// that the status the record states is not shown.
+    fn verify(&mut self, measurement: &Value, index: usize) -> Option<(Option<Value>, Option<Value>)> {
         let reading = measurement.items("values").nth(index).filter(|reading| reading.get("result").is_none())?;
         let document = reading.get("ocmfDocument")?;
         let raw = document.str_at("raw").filter(|raw| !raw.is_empty())?;
         let key = document.get("publicKey").filter(|key| !key.is_null())?;
-        let import = self.read(raw, key, document.str_at("publicKeyEncoding"));
-        let status = |status: VerificationResult| Some((json!({ "status": status.as_str() }), None));
+        let encoding = document.str_at("publicKeyEncoding");
+        let import = self.read(raw, key, encoding);
+        let has_no_key = key.as_array().is_some_and(Vec::is_empty);
+        let is_unchecked = |document: &Document| has_no_key && document.status == VerificationResult::PublicKeyNotFound;
+        let status = |status: VerificationResult| Some((Some(json!({ "status": status.as_str() })), None));
         let Some(Import { record, documents, .. }) = import.as_ref() else { return status(VerificationResult::InvalidSignature) };
 
         let document_of = |signed: &Value| documents.get(signed.get("ocmfDocument")?.as_u64()? as usize);
@@ -117,11 +124,23 @@ impl Originals<'_> {
             .filter(|series| ["obis", "unit", "currentType"].iter().all(|key| series.get(key) == measurement.get(key)))
             .flat_map(|series| series.items("values")).find(|signed| same_signed_reading(reading, signed));
         if let Some(signed) = signed {
-            let result = signed.get("result").filter(|_| reading_status(signed) != Some(VerificationResult::Unvalidated))?;
-            return Some((result.clone(), document_of(signed).map(Document::to_json)));
+            let Some(document) = document_of(signed) else { return Some((signed.get("result").cloned(), None)) };
+            if is_unchecked(document) {
+                let mut document = document.to_json();
+                document["validationStatus"] = VerificationResult::Unvalidated.as_str().into();
+                if let Some(encoding) = encoding {
+                    document["publicKeyEncoding"] = encoding.into();
+                }
+                return Some((None, Some(document)));
+            }
+            let result = signed.get("result").filter(|_| document.status != VerificationResult::Unvalidated);
+            return Some((result.cloned(), Some(document.to_json())));
         }
         // A valid document that does not sign this reading proves nothing.
         let found = series().flat_map(|series| series.items("values")).filter_map(document_of).find(|document| document.raw == raw);
+        if found.is_some_and(is_unchecked) {
+            return None;
+        }
         status(match found.map(|document| document.status) {
             None | Some(VerificationResult::ValidSignature) => VerificationResult::InvalidMeasurement,
             Some(status) => status,
@@ -135,5 +154,6 @@ pub(crate) fn same_signed_reading(shown: &Value, signed: &Value) -> bool {
     ["timestamp", "timeSync", "transaction", "transactionType", "pagination", "errorIndex", "errorFlags", "status"].iter()
         .all(|key| shown.get(key).unwrap_or(&Value::Null) == signed.get(key).unwrap_or(&Value::Null))
         && same_decimal(shown.get("value"), signed.get("value"))
-        && (!shown.has("cumulatedLoss") && !signed.has("cumulatedLoss") || same_decimal(shown.get("cumulatedLoss"), signed.get("cumulatedLoss")))
+        && (!shown.has("cumulatedLoss") && !signed.has("cumulatedLoss")
+            || same_decimal(shown.get("cumulatedLoss"), signed.get("cumulatedLoss")))
 }
