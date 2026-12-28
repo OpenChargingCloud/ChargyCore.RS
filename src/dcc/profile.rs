@@ -9,7 +9,7 @@
 //! the resistance of its cable.
 
 use super::document::{tokens, Element, DCC};
-use super::quantity::{self, percent_factor, quotient, Expanded, Measure, Unit, WORKING};
+use super::quantity::{self, kelvin, percent_factor, quotient, Expanded, Measure, Unit, WORKING};
 use crate::decimal::{Decimal, Rounding};
 use crate::json::{json, Value};
 use regex::Regex;
@@ -234,15 +234,14 @@ impl Profile {
     }
 
     fn extend_range(&mut self, measure: &Measure) {
-        let (index, offset) = match measure.unit {
-            Unit::Ampere => (0, Decimal::zero()),
-            Unit::Volt => (1, Decimal::zero()),
-            Unit::Watt => (2, Decimal::zero()),
-            Unit::Kelvin => (3, Decimal::zero()),
-            Unit::Celsius => (3, Decimal::new(27315, -2)),
+        let (index, value) = match measure.unit {
+            Unit::Ampere => (0, measure.value.clone()),
+            Unit::Volt => (1, measure.value.clone()),
+            Unit::Watt => (2, measure.value.clone()),
+            Unit::Kelvin => (3, measure.value.clone()),
+            Unit::Celsius => (3, kelvin(&measure.value)),
             _ => return,
         };
-        let value = measure.value.add(&offset);
         self.ranges[index] = Some(match self.ranges[index].take() {
             None => (value.clone(), value),
             Some((min, max)) => (min.min(value.clone()), max.max(value)),

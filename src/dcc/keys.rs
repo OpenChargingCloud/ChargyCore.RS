@@ -10,6 +10,8 @@ use vanaheimr_cose::hash::DigestAlgorithm;
 use vanaheimr_cose::mldsa::{mldsa_verify, MldsaParam};
 use vanaheimr_cose::rsa::{rsa_verify, RsaPublicKey, RsaScheme};
 
+use shake::digest::{ExtendableOutput, Update, XofReader};
+
 use crate::bytes::{from_base64, from_hex, sha256, sha384, sha512, to_base64};
 use crate::crypto::{der, Curve, PublicKey, RawAlgorithm, Signature};
 use crate::error::{bail, Result};
@@ -55,6 +57,7 @@ const P521: Classic = Classic::Ecdsa(Curve::Secp521r1);
 const BP256: Classic = Classic::Ecdsa(Curve::BrainpoolP256r1);
 const BP384: Classic = Classic::Ecdsa(Curve::BrainpoolP384r1);
 const ED25519: Classic = Classic::Edwards(RawAlgorithm::Ed25519);
+const ED448: Classic = Classic::Edwards(RawAlgorithm::Ed448);
 const PSS256: Classic = Classic::Rsa(DigestAlgorithm::Sha256, RsaScheme::Pss);
 const PSS384: Classic = Classic::Rsa(DigestAlgorithm::Sha384, RsaScheme::Pss);
 const PSS512: Classic = Classic::Rsa(DigestAlgorithm::Sha512, RsaScheme::Pss);
@@ -85,7 +88,7 @@ static ALGORITHMS: [Algorithm; 59] = [
     classic("p384", P384),
     classic("p521", P521),
     classic("ed25519", ED25519),
-    classic("ed448", Classic::Edwards(RawAlgorithm::Ed448)),
+    classic("ed448", ED448),
     classic("rsa-sha256", PKCS256),
     classic("rsa-sha384", PKCS384),
     classic("rsa-sha512", PKCS512),
@@ -112,8 +115,7 @@ static ALGORITHMS: [Algorithm; 59] = [
     composite("mldsa87-rsa3072-pss-sha512", 52, MlDsa87, PSS256, 3072),
     composite("mldsa87-rsa4096-pss-sha512", 53, MlDsa87, PSS384, 4096),
     composite("mldsa87-ecdsa-p521-sha512", 54, MlDsa87, P521, 0),
-    // This one hashes with SHAKE256, which no library here offers.
-    unsupported("mldsa87-ed448-shake256", 51),
+    composite("mldsa87-ed448-shake256", 51, MlDsa87, ED448, 0),
     unsupported("slh-dsa-sha2-128s", 20),
     unsupported("slh-dsa-sha2-128f", 21),
     unsupported("slh-dsa-sha2-192s", 22),
@@ -211,6 +213,7 @@ impl Algorithm {
     fn label(&self) -> String {
         let parts = self.id.split('-').map(|part| match part {
             "ed25519" => "Ed25519".into(),
+            "ed448" => "Ed448".into(),
             "brainpoolp256r1" => "BP256".into(),
             "brainpoolp384r1" => "BP384".into(),
             other => other.to_uppercase(),
@@ -250,7 +253,7 @@ impl Classic {
             Self::Ecdsa(curve) if key.len() == 2 * curve.field_size() + 1 && key[0] == 4 => {
                 PublicKey::from_bytes(curve, key)?.validated()?;
             }
-            Self::Edwards(algorithm) if key.len() == algorithm.public_key_size() => {}
+            Self::Edwards(algorithm) if algorithm.is_valid_public_key(key) => {}
             Self::Rsa(..) if bits == 0 || rsa_key(key)?.1 == bits => {
                 rsa_key(key)?;
             }
@@ -333,7 +336,11 @@ impl Key {
                 let (Some((first, second)), Some((first_key, second_key))) =
                     (signature.split_at_checked(param.signature_size()), self.raw.split_at_checked(param.public_key_size()))
                     else { return false };
-                let hash = if self.algorithm.id.ends_with("sha256") { sha256(message).to_vec() } else { sha512(message).to_vec() };
+                let hash = match self.algorithm.id.rsplit('-').next() {
+                    Some("sha256") => sha256(message),
+                    Some("shake256") => shake256(message),
+                    _ => sha512(message),
+                };
                 let label = self.algorithm.label();
                 // The zero is the length of a context, which certificates do not have.
                 let message = [b"CompositeAlgorithmSignatures2025", label.as_bytes(), &[0], &hash].concat();
@@ -343,6 +350,14 @@ impl Key {
             Kind::Unsupported => false,
         }
     }
+}
+
+fn shake256(message: &[u8]) -> Vec<u8> {
+    let mut hash = vec![0; 64];
+    let mut shake = shake::Shake256::default();
+    shake.update(message);
+    shake.finalize_xof().read(&mut hash);
+    hash
 }
 
 fn tlv(tag: u8, value: &[u8]) -> Vec<u8> {

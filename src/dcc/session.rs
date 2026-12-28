@@ -9,6 +9,7 @@
 use super::balance;
 use super::certificate::{Document, Trust};
 use super::checks::{declared_digest, verify, Usage};
+use super::quantity::kelvin;
 use super::{Certificate, TrustPolicy};
 use crate::decimal::Decimal;
 use crate::ev::quantities::Quantity;
@@ -104,7 +105,7 @@ fn observe(session: &Value) -> ([Vec<Decimal>; 4], Option<(Decimal, Decimal)>) {
         match quantity.unit() {
             // Only the size of currents and powers matters, not their direction.
             Some(known) if known == unit => observed[index].push(if index % 2 == 0 { value.abs() } else { value }),
-            Some(Unit::Celsius) if unit == Unit::Kelvin => observed[index].push(value.add(&Decimal::new(27315, -2))),
+            Some(Unit::Celsius) if unit == Unit::Kelvin => observed[index].push(kelvin(&value)),
             _ => {}
         }
     };

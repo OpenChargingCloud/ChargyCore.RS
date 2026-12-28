@@ -9,7 +9,7 @@
 use super::document::{self, Element, DCC};
 use super::keys::{Algorithm, Key};
 use super::signature::{verify_xml, Failure, Keys, Outcome, SignaturePolicy};
-use super::{validation, Certificate, TrustPolicy, TrustedKey};
+use super::{consistency, validation, Certificate, TrustPolicy, TrustedKey};
 use crate::bytes::{from_hex, sha256, to_hex};
 use crate::error::Error;
 use crate::json::{json, Value};
@@ -50,7 +50,11 @@ impl Document {
     pub fn new(data: &[u8], allow_final: bool) -> Self {
         let text = text_of(data);
         let root = document::parse(&text).and_then(|root| validation::validate(&root, allow_final).map(|()| root))
-            .map_err(|error| format!("DCC failed PTB v3.4.0 / D-SI v2.3.0 XSD validation: {}", error.message()));
+            .map_err(|error| format!("DCC failed PTB v3.4.0 / D-SI v2.3.0 XSD validation: {}", error.message()))
+            .and_then(|root| match consistency::check(&root) {
+                Ok(()) => Ok(root),
+                Err(_) => Err("DCC XML could not be parsed into a DigitalCalibrationCertificate domain model.".to_string()),
+            });
         Self { sha256: to_hex(&sha256(data)), root, signed: Signed::Xml(text) }
     }
 

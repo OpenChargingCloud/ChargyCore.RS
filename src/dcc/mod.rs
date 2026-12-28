@@ -9,6 +9,7 @@
 mod balance;
 mod certificate;
 mod checks;
+mod consistency;
 mod document;
 mod keys;
 mod profile;

@@ -220,6 +220,10 @@ pub struct Measure {
     pub uncertainty: Option<Expanded>,
 }
 
+pub fn kelvin(celsius: &Decimal) -> Decimal {
+    celsius.add(&Decimal::new(27315, -2)).round(WORKING)
+}
+
 /// The factor from a relative unit to per cent.
 pub fn percent_factor(unit: &str) -> Option<Decimal> {
     match unit.trim() {
