@@ -187,9 +187,11 @@ pub(super) fn check(i18n: &I18n, document: &mut Document, Candidate { key, encod
 /// between, and an operator can have several keys while it replaces one.
 pub(super) fn check_any(i18n: &I18n, document: &mut Document, candidates: &[Candidate<'_>]) {
     if document.status != VerificationResult::PublicKeyNotFound {
-        // There is nothing to verify, but a single key belongs to the document.
-        document.public_key = candidates.first().filter(|_| candidates.len() == 1).map(|candidate| candidate.key.clone());
-        document.public_key_encoding = candidates.first().and_then(|candidate| candidate.encoding).map(Into::into);
+        // There is nothing to verify, but the only key belongs to the document.
+        if let [Candidate { key, encoding }, others @ ..] = candidates {
+            document.public_key = others.is_empty().then(|| (*key).clone());
+            document.public_key_encoding = encoding.map(Into::into);
+        }
         return;
     }
     for candidate in candidates {

@@ -6,7 +6,7 @@
 
 //! The encodings of public keys next to OCMF documents.
 
-use crate::bytes::{from_base64, from_hex, is_hex, to_base64, to_hex};
+use crate::bytes::{from_base32, from_base64, from_hex, is_hex, to_base64, to_hex};
 use crate::crypto::der::{encode_ec_public_key_info, encode_public_key_info, subject_public_key_info};
 use crate::crypto::{Composite, Curve, PublicKey, RawAlgorithm};
 use crate::error::{bail, Result};
@@ -18,25 +18,6 @@ use crate::model::is_public_key_xy;
 pub(super) fn leading_hex(text: &str) -> Vec<u8> {
     let digits = text.bytes().take_while(u8::is_ascii_hexdigit).count() & !1;
     from_hex(&text[..digits]).unwrap_or_default()
-}
-
-/// RFC 4648 without lower case letters.
-fn from_base32(text: &str) -> Result<Vec<u8>> {
-    let (mut bytes, mut value, mut bits) = (Vec::new(), 0u32, 0);
-    for c in text.trim_end_matches('=').chars() {
-        let digit = match c {
-            'A'..='Z' => c as u32 - 'A' as u32,
-            '2'..='7' => c as u32 - '2' as u32 + 26,
-            _ => bail!("Invalid character found: {c}"),
-        };
-        value = (value << 5 | digit) & 0xfff;
-        bits += 5;
-        if bits >= 8 {
-            bits -= 8;
-            bytes.push((value >> bits) as u8);
-        }
-    }
-    Ok(bytes)
 }
 
 /// Whether the text has whole blocks of an encoding, the last one padded.

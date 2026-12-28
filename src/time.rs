@@ -163,7 +163,8 @@ pub fn to_iso_string(unix_milliseconds: i64) -> String {
     let (y, m, d) = civil_from_days(seconds.div_euclid(86_400));
     let s = seconds.rem_euclid(86_400);
     let ms = unix_milliseconds.rem_euclid(1_000);
-    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{ms:03}Z", s / 3_600, s / 60 % 60, s % 60)
+    let year = if (0..=9999).contains(&y) { format!("{y:04}") } else { format!("{y:+07}") };
+    format!("{year}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{ms:03}Z", s / 3_600, s / 60 % 60, s % 60)
 }
 
 /// ISO 8601 without a fraction, in the given offset. `Z` for the offset zero.

@@ -22,7 +22,7 @@ mod transactions;
 mod verify;
 
 pub(crate) use details::details;
-pub(crate) use keys::{profile_key, ProfileKey};
+pub(crate) use keys::profile_key;
 pub use tariff::parse_ocmf_tariff_texts;
 pub(crate) use verify::{same_signed_reading, verify};
 
@@ -35,6 +35,7 @@ use self::document::Document;
 use self::signature::{check_any, Candidate};
 use super::parsed;
 use crate::i18n::I18n;
+use crate::import::trim;
 use crate::json::{json, stringify, JsonExt, Value};
 use crate::model::{push, Issue, Level, Parsed, SessionCryptoResult, SessionVerificationResult};
 
@@ -152,11 +153,6 @@ fn import(i18n: &I18n, texts: &[&str], candidates: &[Candidate<'_>], container: 
 
 fn invalid(i18n: &I18n, message: &str) -> SessionCryptoResult {
     i18n.failure(SessionVerificationResult::InvalidSessionFormat, message)
-}
-
-/// White space as JavaScript defines it.
-fn trim(text: &str) -> &str {
-    text.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
 }
 
 /// A file can hold several charging sessions, also of the same user at the

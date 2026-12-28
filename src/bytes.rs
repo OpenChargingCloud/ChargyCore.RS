@@ -74,6 +74,27 @@ pub fn from_base64(text: &str) -> Vec<u8> {
     LENIENT.decode(clean).unwrap_or_default()
 }
 
+/// Base32 (RFC 4648) in capital letters. The padding is optional and bits that
+/// do not fill a byte are ignored.
+pub fn from_base32(text: &str) -> Result<Vec<u8>> {
+    let mut bytes = Vec::with_capacity(text.len() * 5 / 8);
+    let (mut buffer, mut bits) = (0u32, 0);
+    for c in text.trim_end_matches('=').chars() {
+        let digit = match c {
+            'A'..='Z' => c as u32 - 'A' as u32,
+            '2'..='7' => c as u32 - '2' as u32 + 26,
+            _ => bail!("Invalid character found: {c}"),
+        };
+        buffer = buffer << 5 | digit;
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            bytes.push((buffer >> bits) as u8);
+        }
+    }
+    Ok(bytes)
+}
+
 pub fn sha256(data: &[u8]) -> Vec<u8> {
     Sha256::digest(data).to_vec()
 }
@@ -215,6 +236,8 @@ mod tests {
         for text in ["_-8=", "/+8", " / + 8 = garbage"] {
             assert_eq!(from_base64(text), [0xff, 0xef], "{text}");
         }
+        assert_eq!(from_base32("MZXW6YQ=").unwrap(), b"foob");
+        assert!(from_base32("mzxw").is_err() && from_base32("MZ XW").is_err() && from_base32("MZ=XW").is_err());
         assert_eq!(pad_hex("abc", 3), "abc000");
         assert_eq!(pad_hex("aabbccdd", 3), "aabbcc");
     }

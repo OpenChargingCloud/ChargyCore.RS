@@ -35,7 +35,7 @@ fn is_optional_string(value: Option<&Value>) -> bool {
 
 /// `Number(text)` of JavaScript, when the result is finite.
 fn javascript_number(text: &str) -> Option<f64> {
-    let text = super::trim(text);
+    let text = crate::import::trim(text);
     let radix = match text.get(..2).unwrap_or_default() {
         "0x" | "0X" => 16,
         "0o" | "0O" => 8,
@@ -208,7 +208,7 @@ pub(super) fn build(i18n: &I18n, documents: &[Document], session: &[usize], cont
     // Some gateways only state their own serial number.
     let meter_id = present("MS").or_else(|| field("GS"));
 
-    let has_place = payload.str_at("CI").is_some_and(|id| !super::trim(id).is_empty());
+    let has_place = payload.str_at("CI").is_some_and(|id| !crate::import::trim(id).is_empty());
     if field("LC") == Some(&Value::Null) || (has_place && !is_optional_string(field("CT"))) {
         return Err(broken("Unexpected type of a field"));
     }

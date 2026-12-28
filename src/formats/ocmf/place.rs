@@ -55,7 +55,7 @@ impl Place {
     /// `kind` and `id` are the fields `CT` and `CI`.
     pub fn new(payload: &Value, kind: Option<&str>, id: Option<&str>, container: &Value) -> Self {
         let mut place = Self::default();
-        let id = id.map(super::trim).filter(|id| !id.is_empty());
+        let id = id.map(crate::import::trim).filter(|id| !id.is_empty());
         match (kind.map(str::to_uppercase).as_deref(), id) {
             (Some("EVSEID"), Some(id)) => place.evse_id = Some(id.into()),
             // The identification of a charge box and of its connector.
