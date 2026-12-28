@@ -13,6 +13,8 @@
 mod clocks;
 mod confirmations;
 mod control_pilot;
+pub mod dual_record;
+pub mod mcbor;
 mod measurements;
 pub mod quantities;
 mod reconciliation;
@@ -337,4 +339,42 @@ pub(crate) fn verify_session(json: &Value, document: &Value, origin: &SessionOri
         .opt("dccVerification", relevant_certificates.cloned())
         .set("findings", findings.to_json())
         .build())
+}
+
+/// The result about a session in short, for a list of sessions. `certificates`
+/// is the same for the calibration certificates.
+pub fn session_summary(result: &Value, certificates: Option<Value>) -> Value {
+    let with_values = |list: &str| result.items(list)
+        .flat_map(|series| std::iter::once(series).chain(series.items("valueResults"))).collect::<Vec<_>>();
+    let mut reports = vec![result];
+    reports.extend(with_values("clockComparisonResults"));
+    reports.extend(with_values("evMeasurementResults"));
+    reports.extend(result.items("evConfirmationResults").chain(result.items("scheduledReadingResults")));
+    reports.extend(["/controlPilotResult", "/reconciliationResult", "/reconciliationResult/charge", "/reconciliationResult/discharge"]
+        .iter().filter_map(|part| result.pointer(part)));
+    let codes = reports.into_iter().flat_map(|report| report.items("findings")).filter_map(|finding| finding.get("code"))
+        .chain(certificates.iter().flat_map(|certificates| certificates.items("findingCodes")));
+    let mut finding_codes: Vec<Value> = Vec::new();
+    for code in codes {
+        if !finding_codes.contains(code) {
+            finding_codes.push(code.clone());
+        }
+    }
+    let count = |list: &str| result.items(list).len();
+    let decided = |decision: &str| result.items("evConfirmationResults").filter(|c| c.str_at("decision") == Some(decision)).count();
+    ObjectBuilder::new()
+        .opt("status", result.get("status").cloned())
+        .opt("electricVehicleId", result.get("electricVehicleId").cloned())
+        .set("clockSeriesCount", count("clockComparisonResults"))
+        .opt("stationToMeterOffset", result.get("stationToMeterOffset").cloned())
+        .set("evSeriesCount", count("evMeasurementResults"))
+        .set("confirmationsCount", count("evConfirmationResults"))
+        .set("acceptedConfirmations", decided("accepted"))
+        .set("rejectedConfirmations", decided("rejected"))
+        .set("acknowledgedConfirmations", decided("acknowledged"))
+        .set("scheduledReadingsCount", count("scheduledReadingResults"))
+        .set("controlPilotEventsCount", result.get("controlPilotResult").map_or(0, |pilot| pilot.items("events").len()))
+        .opt("dcc", certificates)
+        .set("findingCodes", finding_codes)
+        .build()
 }

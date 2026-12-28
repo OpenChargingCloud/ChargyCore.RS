@@ -12,8 +12,6 @@
 
 use std::collections::HashMap;
 
-use serde_json::value::RawValue;
-
 use super::quantities::joules;
 use super::signatures::{signature_context, Party, Policy, ReceiptKind};
 use super::{same_time, stated, unique, Findings, Session};
@@ -22,7 +20,7 @@ use crate::decimal::Decimal;
 use crate::document_signatures::canonical_object_hash;
 use crate::energy::{energy_in_joules, reading_energy};
 use crate::formats::{edl40, pcdf};
-use crate::json::{parse_without_duplicate_keys, JsonExt, ObjectBuilder, Value};
+use crate::json::{parse_without_duplicate_keys, raw_children, JsonExt, ObjectBuilder, Value};
 
 /// What is added to a confirmation later on, and thus not part of its hash.
 const UNHASHED: [&str; 5] = ["stationCountersignatures", "verificationResult", "result", "errors", "warnings"];
@@ -164,7 +162,7 @@ fn match_vehicle_reading(session: &Value, confirmation: &Value, reference: &Valu
 }
 
 /// `None` when the original data is not available or not supported.
-fn match_station_reading(session: &Value, reference: &Value, findings: &mut Findings) -> Option<bool> {
+pub(super) fn match_station_reading(session: &Value, reference: &Value, findings: &mut Findings) -> Option<bool> {
     if session.items("measurements").len() == 0 {
         findings.warning("EV_CONFIRMATION_ORIGINAL_UNAVAILABLE", "This original contains no station readings.");
         return None;
@@ -316,8 +314,9 @@ impl Original<'_> {
     fn is_in_ocmf(&self, payload: &str) -> Option<bool> {
         let document = parse_without_duplicate_keys(payload).ok()?;
         // The numbers as they were written, because they can have more digits than a double.
-        let members: HashMap<String, &RawValue> = serde_json::from_str(payload).ok()?;
-        let readings: Vec<&RawValue> = serde_json::from_str(members.get("RD")?.get()).ok()?;
+        let raw_member = |text, name: &str| raw_children(text).into_iter()
+            .find(|(key, _)| serde_json::from_str::<String>(key).is_ok_and(|key| key == name)).map(|(_, value)| value);
+        let readings = raw_children(raw_member(payload, "RD")?);
         let meter = ["MS", "GS"].iter().filter_map(|key| document.get(*key)).find(|meter| !meter.is_null());
         if meter != self.reference.get("energyMeterId") || !same_page(self.reference, document.get("PG")) {
             return None;
@@ -326,12 +325,11 @@ impl Original<'_> {
         let mut current: HashMap<&str, &Value> = HashMap::new();
         let mut value = None;
         let mut count = 0;
-        for (reading, raw) in document.items("RD").zip(readings) {
+        for (reading, (_, raw)) in document.items("RD").zip(readings) {
             if let Some(reading) = reading.as_object() {
                 current.extend(reading.iter().map(|(key, value)| (key.as_str(), value)));
-                let exact: HashMap<String, &RawValue> = serde_json::from_str(raw.get()).ok()?;
-                value = reading.get("RV").map(|value| match exact.get("RV") {
-                    Some(number) if value.is_number() => Value::from(number.get()),
+                value = reading.get("RV").map(|value| match raw_member(raw, "RV") {
+                    Some(number) if value.is_number() => Value::from(number),
                     _ => value.clone(),
                 }).or(value);
             }
