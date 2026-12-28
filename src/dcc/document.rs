@@ -156,13 +156,19 @@ struct Open<'a> {
 /// Parses a document. White space is kept, comments and processing
 /// instructions are not.
 pub fn parse(text: &str) -> Result<Element> {
+    if let Some(c) = text.chars().find(|c| !is_xml_char(*c)) {
+        bail!("Invalid XML character U+{:04X}", c as u32);
+    }
+    parse_translated(text)
+}
+
+/// The XML form of a binary certificate can have characters which no real
+/// document has.
+pub fn parse_translated(text: &str) -> Result<Element> {
     if text.len() > MAX_LENGTH {
         bail!("The XML document is too large");
     }
     let text = text.strip_prefix('\u{feff}').unwrap_or(text).replace("\r\n", "\n").replace('\r', "\n");
-    if let Some(c) = text.chars().find(|c| !is_xml_char(*c)) {
-        bail!("Invalid XML character U+{:04X}", c as u32);
-    }
     let scope = HashMap::from([("xml".to_string(), Rc::from(XML))]);
     Parser { text: &text, position: 0, scope, elements: 0, open: Vec::new(), line: (1, 0) }.document()
 }

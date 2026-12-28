@@ -84,7 +84,8 @@ fn open(root: CborValue) -> Result<Option<Envelope>> {
     };
     let CborValue::Tag(COSE_SIGN, content) = root else { return Ok(None) };
     let CborValue::Array(parts) = *content else { bail!("Malformed COSE_Sign structure") };
-    let Ok([CborValue::Bytes(protected), unprotected, CborValue::Bytes(payload), CborValue::Array(signatures)]) = <[_; 4]>::try_from(parts) else {
+    let Ok(parts) = <[_; 4]>::try_from(parts) else { bail!("Malformed COSE_Sign structure") };
+    let [CborValue::Bytes(protected), unprotected, CborValue::Bytes(payload), CborValue::Array(signatures)] = parts else {
         bail!("Malformed COSE_Sign structure")
     };
     if signatures.is_empty() || signatures.len() > MAX_SIGNATURES {
@@ -149,7 +150,10 @@ fn enclosed(protected: &Headers<'_>, unprotected: &Headers<'_>, algorithm: &Algo
     if bound.is_none() && thumbprint.is_none() {
         bail!("The certificate of the signer is not protected");
     }
-    let chain = if let CborValue::Array(chain) = chain { chain.iter().map(bytes).collect::<Result<Vec<_>>>()? } else { vec![bytes(chain)?] };
+    let chain = match chain {
+        CborValue::Array(chain) => chain.iter().map(bytes).collect::<Result<Vec<_>>>()?,
+        single => vec![bytes(single)?],
+    };
     let Some(leaf) = chain.first() else { bail!("The chain of certificates is empty") };
     let subject = certificate_key(leaf)?;
     for certificate in &chain[1..] {
@@ -181,7 +185,9 @@ fn enclosed(protected: &Headers<'_>, unprotected: &Headers<'_>, algorithm: &Algo
 fn check(envelope: &Envelope, signature: &CborValue, keys: Keys<'_>, attempts: &mut Attempts)
     -> std::result::Result<&'static Algorithm, Failure> {
     let CborValue::Array(parts) = signature else { return invalid("Malformed COSE_Signature") };
-    let [CborValue::Bytes(protected), unprotected, CborValue::Bytes(signature)] = &parts[..] else { return invalid("Malformed COSE_Signature") };
+    let [CborValue::Bytes(protected), unprotected, CborValue::Bytes(signature)] = &parts[..] else {
+        return invalid("Malformed COSE_Signature");
+    };
     let headers = if protected.is_empty() { CborValue::Map(Vec::new()) } else { decode(protected)? };
     let (headers, unprotected) = (Headers::read(&headers)?, Headers::read(unprotected)?);
     headers.check(&unprotected)?;
@@ -232,7 +238,8 @@ pub fn verify(data: &[u8], keys: Keys<'_>, policy: SignaturePolicy) -> Outcome {
         let Some(envelope) = open(decode(data)?)? else { return invalid("The certificate has no COSE_Sign signature") };
         let (headers, unprotected) = (Headers::read(&envelope.headers)?, Headers::read(&envelope.unprotected)?);
         headers.check(&unprotected)?;
-        if headers.get(ALGORITHM).is_some() || [CHAIN, THUMBPRINT].iter().any(|label| headers.get(*label).or(unprotected.get(*label)).is_some()) {
+        let is_stated = |label| headers.get(label).or(unprotected.get(label)).is_some();
+        if headers.get(ALGORITHM).is_some() || is_stated(CHAIN) || is_stated(THUMBPRINT) {
             return invalid("Algorithms and certificates belong to the individual signatures");
         }
         translate(&envelope.payload)?;

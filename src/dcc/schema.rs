@@ -306,7 +306,9 @@ impl Schema {
                     "element" => drop(schema.elements.insert(name()?, source.declaration(element, true)?)),
                     "attributeGroup" => drop(schema.attributes.insert(name()?, source.attributes(element)?)),
                     "group" => {
-                        let Some(body) = element.elements().find(|e| e.name.local != "annotation") else { bail!("Empty group in the schema") };
+                        let Some(body) = element.elements().find(|e| e.name.local != "annotation") else {
+                            bail!("Empty group in the schema");
+                        };
                         schema.groups.insert(name()?, source.particle(body)?);
                     }
                     _ => {}

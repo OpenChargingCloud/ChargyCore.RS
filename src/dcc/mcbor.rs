@@ -27,8 +27,11 @@ const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 /// of their own, and that one has attributes in `a//b:T`. `@a` is an attribute,
 /// `.a` the text of the element itself and `+T` stands for all parts of `T`.
 const TYPES: &str = "
-    Certificate = reportTitle:Text administrativeData:AdministrativeData measurementResults:MeasurementResultList comment:Comment document:ByteData
-    AdministrativeData = dccSoftware/software:Software refTypeDefinitions/refTypeDefinition:RefTypeDefinition coreData:CoreData items:ItemList calibrationLaboratory:CalibrationLaboratory respPersons/respPerson:RespPerson customer:Contact statements/statement:Statement
+    Certificate = reportTitle:Text administrativeData:AdministrativeData measurementResults:MeasurementResultList comment:Comment \
+        document:ByteData
+    AdministrativeData = dccSoftware/software:Software refTypeDefinitions/refTypeDefinition:RefTypeDefinition coreData:CoreData \
+        items:ItemList calibrationLaboratory:CalibrationLaboratory respPersons/respPerson:RespPerson customer:Contact \
+        statements/statement:Statement
     Base = name:Text description:RichContent
     Refs = @id @refId @refType
     Text = contents[]=content:LocalizedString @id @refId
@@ -38,41 +41,62 @@ const TYPES: &str = "
     CustomXml = element:Xml +Refs
     Software = name:Text release type description:RichContent +Refs
     RefTypeDefinition = +Base namespace link release value procedure @refType
-    CoreData = countryCodeISO3166_1 usedLangCodeISO639_1[] mandatoryLangCodeISO639_1[] uniqueIdentifier identifications/identification:Identification receiptDate:date beginPerformanceDate:date endPerformanceDate:date performanceLocation:Place issueDate:date reportAmendedSubstituted:Amendment previousReport:Hash
+    CoreData = countryCodeISO3166_1 usedLangCodeISO639_1[] mandatoryLangCodeISO639_1[] uniqueIdentifier \
+        identifications/identification:Identification receiptDate:date beginPerformanceDate:date endPerformanceDate:date \
+        performanceLocation:Place issueDate:date reportAmendedSubstituted:Amendment previousReport:Hash
     Place = .value +Refs
     Amendment = typeOfChange replacedUniqueIdentifier +Refs
-    ItemList = name:Text equipmentClasses[]=equipmentClass:EquipmentClass description:RichContent owner:Contact manufacturer:Contact identifications/identification:Identification items[]=item:Item @id @refId
-    Item = name:Text equipmentClasses[]=equipmentClass:EquipmentClass description:RichContent owner:Contact installedSoftwares/software:Software manufacturer:Contact model identifications/identification:Identification itemQuantities/itemQuantity:InstrumentQuantity subItems:ItemList +Refs
+    ItemList = name:Text equipmentClasses[]=equipmentClass:EquipmentClass description:RichContent owner:Contact manufacturer:Contact \
+        identifications/identification:Identification items[]=item:Item @id @refId
+    Item = name:Text equipmentClasses[]=equipmentClass:EquipmentClass description:RichContent owner:Contact \
+        installedSoftwares/software:Software manufacturer:Contact model identifications/identification:Identification \
+        itemQuantities/itemQuantity:InstrumentQuantity subItems:ItemList +Refs
     EquipmentClass = reference classID link +Refs
     Identification = issuer value name:Text +Refs
-    CalibrationLaboratory = calibrationLaboratoryCode contact:Contact cryptElectronicSeal:bool cryptElectronicSignature:bool cryptElectronicTimeStamp:bool
-    RespPerson = person:Contact description:RichContent role mainSigner:bool cryptElectronicSeal:bool cryptElectronicSignature:bool cryptElectronicTimeStamp:bool +Refs
+    CalibrationLaboratory = calibrationLaboratoryCode contact:Contact cryptElectronicSeal:bool cryptElectronicSignature:bool \
+        cryptElectronicTimeStamp:bool
+    RespPerson = person:Contact description:RichContent role mainSigner:bool cryptElectronicSeal:bool cryptElectronicSignature:bool \
+        cryptElectronicTimeStamp:bool +Refs
     Contact = name:Text eMail phone fax link location:Location descriptionData:ByteData +Refs
     Location = fields:Union
-    PositionCoordinates = positionCoordinateSystem reference declaration:RichContent positionCoordinate1:Real positionCoordinate2:Real positionCoordinate3:Real link +Refs
+    PositionCoordinates = positionCoordinateSystem reference declaration:RichContent positionCoordinate1:Real \
+        positionCoordinate2:Real positionCoordinate3:Real link +Refs
     Hash = referral:Text referralID procedure value description:RichContent inValidityRange:bool traceable:bool linkedReport:Hash +Refs
-    Statement = +Base countryCodesISO3166[]=countryCodeISO3166_1 convention traceable:bool norms[]=norm references[]=reference links[]=link declaration:RichContent valid:bool validXMLList:bools date:date period respAuthority:Contact conformity conformityXMLList:texts data:Data nonSIDefinition nonSIUnit location:Location +Refs
-    Context = measurands//measurand:Measurand usedMethods/usedMethod:UsedMethod usedSoftware/software:Software measuringEquipments:MeasuringEquipmentList influenceConditions/influenceCondition:InfluenceCondition
+    Statement = +Base countryCodesISO3166[]=countryCodeISO3166_1 convention traceable:bool norms[]=norm references[]=reference \
+        links[]=link declaration:RichContent valid:bool validXMLList:bools date:date period respAuthority:Contact conformity \
+        conformityXMLList:texts data:Data nonSIDefinition nonSIUnit location:Location +Refs
+    Context = measurands//measurand:Measurand usedMethods/usedMethod:UsedMethod usedSoftware/software:Software \
+        measuringEquipments:MeasuringEquipmentList influenceConditions/influenceCondition:InfluenceCondition
     MeasurementResultList = +Context measurementMetaData/metaData:Statement measurementResults[]=measurementResult:MeasurementResult
     MeasurementResult = +Base +Context results/result:Result measurementMetaData/metaData:Statement +Refs
-    Measurand = +Base informationSources//informationSource:InformationSource measurandSpecifications//measurandSpecification:MeasurandSpecification +Refs
+    Measurand = +Base informationSources//informationSource:InformationSource \
+        measurandSpecifications//measurandSpecification:MeasurandSpecification +Refs
     MeasurandSpecification = +Base informationSources//informationSource:InformationSource +Refs
     InformationSource = reference referenceID link +Refs
     UsedMethod = +Base norms[]=norm references[]=reference links[]=link usedMethodQuantities/usedMethodQuantity:PrimitiveQuantity +Refs
-    MeasuringEquipmentList = name:Text equipmentClasses[]=equipmentClass:EquipmentClass description:RichContent owner:Contact identifications/identification:Identification items[]=measuringEquipment:MeasuringEquipment
-    MeasuringEquipment = name:Text equipmentClasses[]=equipmentClass:EquipmentClass description:RichContent certificate:Hash manufacturer:Contact model identifications/identification:Identification measuringEquipmentQuantities/measuringEquipmentQuantity:InstrumentQuantity installedSoftware/software:Software +Refs
+    MeasuringEquipmentList = name:Text equipmentClasses[]=equipmentClass:EquipmentClass description:RichContent owner:Contact \
+        identifications/identification:Identification items[]=measuringEquipment:MeasuringEquipment
+    MeasuringEquipment = name:Text equipmentClasses[]=equipmentClass:EquipmentClass description:RichContent certificate:Hash \
+        manufacturer:Contact model identifications/identification:Identification \
+        measuringEquipmentQuantities/measuringEquipmentQuantity:InstrumentQuantity installedSoftware/software:Software +Refs
     InfluenceCondition = +Base status certificate:Hash data:Data +Refs
     Result = +Base data:Data +Refs
     Data = items:Union uncertainties//uncertainty:Uncertainty +Refs
-    List = +Base dateTime dateTimeXMLList:texts items:Union +Context measurementMetaData/metaData:Statement uncertainties//uncertainty:Uncertainty +Refs @listDimension
+    List = +Base dateTime dateTimeXMLList:texts items:Union +Context measurementMetaData/metaData:Statement \
+        uncertainties//uncertainty:Uncertainty +Refs @listDimension
     RefList = +Base refs:References @id @refType @index
-    Quantity = +Base value:Value relativeUncertainty:OutdatedUncertainty uncertainties//uncertainty:Uncertainty +Context measurementMetaData/metaData:Statement +Refs @index
+    Quantity = +Base value:Value relativeUncertainty:OutdatedUncertainty uncertainties//uncertainty:Uncertainty +Context \
+        measurementMetaData/metaData:Statement +Refs @index
     PrimitiveQuantity = +Base value:Value +Refs @index
     InstrumentQuantity = +Base value:Value metaDataList/metaData:Statement +Refs @index
     Uncertainty = +Base content:Choice +Refs
     FormulaUncertainty = formula:Formula si:coverageFactor:decimal si:coverageProbability:probability +Refs
-    RelativeUncertainty.single = values=relativeUncertaintyValue:decimals si:units=unitRelativeUncertainty:texts si:coverageFactors=coverageFactor:first si:coverageProbabilities=coverageProbability:first si:distributions=distribution:first +Refs
-    RelativeUncertainty.xmlList = values=relativeUncertaintyValueXMLList:decimals si:units=unitRelativeUncertaintyXMLList:texts si:coverageFactors=coverageFactorXMLList:decimals si:coverageProbabilities=coverageProbabilityXMLList:probabilities si:distributions=distributionXMLList:texts +Refs
+    RelativeUncertainty.single = values=relativeUncertaintyValue:decimals si:units=unitRelativeUncertainty:texts \
+        si:coverageFactors=coverageFactor:first si:coverageProbabilities=coverageProbability:first si:distributions=distribution:first \
+        +Refs
+    RelativeUncertainty.xmlList = values=relativeUncertaintyValueXMLList:decimals si:units=unitRelativeUncertaintyXMLList:texts \
+        si:coverageFactors=coverageFactorXMLList:decimals si:coverageProbabilities=coverageProbabilityXMLList:probabilities \
+        si:distributions=distributionXMLList:texts +Refs
     Formula = expression:Choice parameters//parameter:PrimitiveQuantity variables/variable:Variable codomain:Domain +Refs
     Variable = +Base inputQuantityRefList:RefList domain:Domain +Refs
 ";

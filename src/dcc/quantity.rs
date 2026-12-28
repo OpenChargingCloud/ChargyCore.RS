@@ -149,7 +149,8 @@ struct Uncertainty {
 
 fn is_known_distribution(name: &str) -> bool {
     let name = name.trim().to_lowercase();
-    ["", "normal", "gaussian", "rectangular", "uniform", "triangular", "u-shaped", "u-shape", "arcsine", "student-t", "t"].contains(&name.as_str())
+    ["", "normal", "gaussian", "rectangular", "uniform", "triangular", "u-shaped", "u-shape", "arcsine", "student-t", "t"]
+        .contains(&name.as_str())
 }
 
 impl Uncertainty {
@@ -378,9 +379,12 @@ mod tests {
     #[test]
     fn units() {
         for (text, expected) in [
-            (r"\watt\hour", Some((Unit::WattHour, 0))), (r"\kilo\watt\hour", Some((Unit::WattHour, 3))), (r"\Milli \ohm", Some((Unit::Ohm, -3))),
-            (r"\watt\kilo\hour", Some((Unit::WattHour, 3))), (r"\degreecelsius", Some((Unit::Celsius, 0))), (r"\volt\ampere", Some((Unit::Other, 0))),
-            (r"\ampere\tothe{2}", Some((Unit::Other, 0))), (r"\kilo\metre\tothe{2}", Some((Unit::Other, 6))), (r"\ampere\tothe{1}", Some((Unit::Ampere, 0))),
+            (r"\watt\hour", Some((Unit::WattHour, 0))), (r"\kilo\watt\hour", Some((Unit::WattHour, 3))),
+            (r"\Milli \ohm", Some((Unit::Ohm, -3))),
+            (r"\watt\kilo\hour", Some((Unit::WattHour, 3))), (r"\degreecelsius", Some((Unit::Celsius, 0))),
+            (r"\volt\ampere", Some((Unit::Other, 0))),
+            (r"\ampere\tothe{2}", Some((Unit::Other, 0))), (r"\kilo\metre\tothe{2}", Some((Unit::Other, 6))),
+            (r"\ampere\tothe{1}", Some((Unit::Ampere, 0))),
             (r"\kilo\metre\tothe{1/2}", None), (r"\kilo", None), (r"\kilo\mega\watt", None), (r"\furlong", None), ("kWh", None), ("", None),
             (r"\tothe{2}", None), (r"\metre\tothe{99999999999999999999}", None), (r"\metre\tothe{0}", None),
         ] {
@@ -390,7 +394,8 @@ mod tests {
     }
 
     fn quantity(xml: &str) -> Element {
-        parse(&format!("<si:{0} xmlns:si='https://ptb.de/si'>{1}</si:{0}>", xml.split_once(' ').unwrap().0, xml.split_once(' ').unwrap().1)).unwrap()
+        let (name, content) = xml.split_once(' ').unwrap();
+        parse(&format!("<si:{name} xmlns:si='https://ptb.de/si'>{content}</si:{name}>")).unwrap()
     }
 
     fn texts(measures: &[Measure]) -> Vec<String> {

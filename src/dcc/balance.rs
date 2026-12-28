@@ -28,7 +28,8 @@ fn calibration(certificate: Option<&Value>, direction: EnergyDirection) -> Optio
 }
 
 /// An energy whose uncertainty comes from its certificate.
-fn certified_term(id: &str, negative: bool, joules: &Decimal, certificate: Option<&Value>, direction: EnergyDirection) -> Option<EnergyTerm> {
+fn certified_term(id: &str, negative: bool, joules: &Decimal, certificate: Option<&Value>, direction: EnergyDirection)
+    -> Option<EnergyTerm> {
     let calibration = calibration(certificate, direction)?;
     let uncertainty = calibration.str_at("relativePercent").or_else(|| calibration.str_at("absoluteEnergyJoules"))?;
     Some(EnergyTerm {
@@ -81,7 +82,9 @@ pub fn of(session: &Value, direction: EnergyDirection, policy: &Value, station: 
         return None;
     }
 
-    let certified = |id: &str, negative, joules: &Decimal, result: &Option<Value>| certified_term(id, negative, joules, result.as_ref(), direction);
+    let certified = |id: &str, negative, joules: &Decimal, result: &Option<Value>| {
+        certified_term(id, negative, joules, result.as_ref(), direction)
+    };
     let mut terms = vec![certified("station.delta", !is_charge, &station_energy, &station)
         .unwrap_or_else(|| unknown_term("station.delta", !is_charge, &station_energy))];
     match certified("vehicle.delta", is_charge, &vehicle_energy, &vehicle) {

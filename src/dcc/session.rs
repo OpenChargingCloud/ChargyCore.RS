@@ -78,7 +78,7 @@ impl<'a> Meter<'a> {
         let serial = self.device.and_then(|device| device.pointer("/hardware/serialNumber")?.as_str());
         let names = [Some(self.id), self.text("@id"), serial].into_iter().flatten();
         let names: Vec<_> = names.map(str::trim).filter(|id| !id.is_empty()).collect();
-        documents.iter().find(|document| document.identifications().iter().any(|id| names.contains(&id.as_str())))
+        documents.iter().find(|document| document.names.iter().any(|id| names.contains(&id.as_str())))
     }
 }
 

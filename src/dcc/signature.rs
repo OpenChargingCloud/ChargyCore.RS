@@ -253,7 +253,8 @@ fn has_nested_signature(element: &Element) -> bool {
 /// The document could contain more than its parsed form shows.
 fn has_instructions(xml: &str) -> bool {
     let xml = xml.strip_prefix('\u{feff}').unwrap_or(xml);
-    let declaration = xml.strip_prefix("<?xml").filter(|rest| rest.starts_with([' ', '\t', '\n', '\r'])).and_then(|rest| rest.split_once('?'));
+    let declaration = xml.strip_prefix("<?xml").filter(|rest| rest.starts_with([' ', '\t', '\n', '\r']));
+    let declaration = declaration.and_then(|rest| rest.split_once('?'));
     match declaration {
         Some((_, rest)) if rest.starts_with('>') => rest.contains("<?"),
         _ => xml.contains("<?"),
@@ -314,7 +315,7 @@ pub fn verify_xml(xml: &str, keys: Keys<'_>, policy: SignaturePolicy) -> Outcome
 mod tests {
     use super::*;
 
-    const XML: &str = include_str!("../../tests/fixtures/dcc/hpc-connector-degradation.xml");
+    const XML: &str = include_str!("../../tests/fixtures/dcc/hpc-connector-degradation/hpc-station-cable-dcc.xml");
 
     fn verify(xml: &str) -> Option<Failure> {
         verify_xml(xml, Keys::Embedded, SignaturePolicy::default()).failure
@@ -322,8 +323,10 @@ mod tests {
 
     #[test]
     fn canonical_form() {
-        let text = "<a xmlns='urn:a' xmlns:x='urn:x' xmlns:u='urn:unused' x:b='1' z='&quot;&#9;' a=\"'>\"><!-- c --><x:c x:d='2'/>&gt;<c xmlns=''><b/></c>\r\n</a>";
-        let expected = "<a xmlns=\"urn:a\" xmlns:x=\"urn:x\" a=\"'>\" z=\"&quot;&#x9;\" x:b=\"1\"><x:c x:d=\"2\"></x:c>&gt;<c xmlns=\"\"><b></b></c>\n</a>";
+        let text = "<a xmlns='urn:a' xmlns:x='urn:x' xmlns:u='urn:unused' x:b='1' z='&quot;&#9;' a=\"'>\">\
+            <!-- c --><x:c x:d='2'/>&gt;<c xmlns=''><b/></c>\r\n</a>";
+        let expected = "<a xmlns=\"urn:a\" xmlns:x=\"urn:x\" a=\"'>\" z=\"&quot;&#x9;\" x:b=\"1\">\
+            <x:c x:d=\"2\"></x:c>&gt;<c xmlns=\"\"><b></b></c>\n</a>";
         assert_eq!(canonical(&document::parse(text).unwrap(), false).as_deref(), Ok(expected));
         assert!(canonical(&document::parse("<a xmlns='b'/>").unwrap(), false).is_err());
     }

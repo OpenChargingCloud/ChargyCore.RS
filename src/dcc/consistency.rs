@@ -18,7 +18,8 @@ fn is_value(name: &str, text: &str) -> bool {
     match name {
         "coverageProbability" => text == "NaN" || decimal(text).is_some_and(|value| !value.is_negative() && value <= one),
         "degreesOfFreedom" => matches!(text, "NaN" | "INF") || decimal(text).is_some_and(|value| value >= one),
-        "effectiveDegreesOfFreedom" => matches!(text, "NaN" | "INF") || decimal(text).is_some_and(|value| !value.is_negative() && !value.is_zero()),
+        "effectiveDegreesOfFreedom" => matches!(text, "NaN" | "INF")
+            || decimal(text).is_some_and(|value| !value.is_negative() && !value.is_zero()),
         "valueCorrelation" => text == "NaN" || decimal(text).is_some_and(|value| value.abs() <= one),
         "coverageFactor" => decimal(text).is_some_and(|value| value >= one),
         "valueStandardMU" | "valueExpandedMU" => decimal(text).is_some_and(|value| !value.is_negative()),
@@ -95,7 +96,9 @@ fn is_blank(element: Option<&Element>) -> bool {
 
 /// `has_unit` when the list around the quantity states a unit.
 fn check_quantity(element: &Element, has_unit: bool) -> Result<()> {
-    let bound = |kind: &str, suffix: &str| ["Included", "Excluded"].iter().find_map(|end| element.si(&format!("value{kind}Bound{end}{suffix}")));
+    let bound = |kind: &str, suffix: &str| {
+        ["Included", "Excluded"].iter().find_map(|end| element.si(&format!("value{kind}Bound{end}{suffix}")))
+    };
     let count = |column: Option<&Element>| column.map_or(0, |column| tokens(&column.text()).count());
     match element.name.local.as_str() {
         "real" | "constant" | "realInterval" | "complex" | "relativeUncertaintySingle" => {
@@ -127,7 +130,8 @@ fn check_quantity(element: &Element, has_unit: bool) -> Result<()> {
             let rows = count(element.si("valueRealXMLList").or_else(|| element.si("valueMagnitudeXMLList")));
             check_columns(element, rows, &DESCRIPTIONS, &["valueImagXMLList", "valuePhaseXMLList", "labelXMLList"])?;
         }
-        "relativeUncertainty" if ["relativeUncertaintyValue", "relativeUncertaintyValueXMLList"].iter().any(|name| element.dcc(name).is_some() && is_blank(element.dcc(name))) => {
+        "relativeUncertainty" if ["relativeUncertaintyValue", "relativeUncertaintyValueXMLList"].iter()
+            .any(|name| element.dcc(name).is_some() && is_blank(element.dcc(name))) => {
             bail!("The uncertainty is empty");
         }
         "correlations" => check_columns(element, length(element, "valueCorrelation").unwrap_or(0), &[], &["correlatedQuantityID"])?,
@@ -156,7 +160,8 @@ fn check_element(element: &Element, has_unit: bool) -> Result<()> {
             check_element(child, has_unit)?;
         } else if &*child.name.ns == SI || name == "relativeUncertaintyValue" {
             let text = child.text();
-            let invalid = tokens(&text).find(|value| !is_value(name, value) && !(is_relative && name == "coverageFactor" && decimal(value).is_none()));
+            let is_ignored = |value: &str| is_relative && name == "coverageFactor" && decimal(value).is_none();
+            let invalid = tokens(&text).find(|value| !is_value(name, value) && !is_ignored(value));
             if let Some(value) = invalid {
                 bail!("'{value}' is no valid '{}'", child.name.local);
             }

@@ -114,7 +114,10 @@ impl Validator {
             let is_final = self.allow_final && attribute.local == "schemaVersion" && value == "3.4.0";
             if !(is_final && element.name.is(DCC, "digitalCalibrationCertificate")) {
                 self.schema.check(&declared.kind, value, &mut self.ids)
-                    .map_err(|e| Error::new(format!("Line {}: invalid attribute '{}' of '{name}': {e}", element.line, attribute.qualified())))?;
+                    .map_err(|e| {
+                        let (line, attribute) = (element.line, attribute.qualified());
+                        Error::new(format!("Line {line}: invalid attribute '{attribute}' of '{name}': {e}"))
+                    })?;
             }
         }
         if required > 0 {
@@ -258,7 +261,7 @@ mod tests {
 
     #[test]
     fn the_smallest_certificate_and_its_mistakes() {
-        let xml = include_str!("../../tests/fixtures/dcc/hpc-connector-degradation.xml");
+        let xml = include_str!("../../tests/fixtures/dcc/hpc-connector-degradation/hpc-station-cable-dcc.xml");
         let is_valid = |text: &str| validate(&parse(text).unwrap(), true).is_ok();
         assert_eq!(validate(&parse(xml).unwrap(), false), Ok(()));
         for (from, to) in [

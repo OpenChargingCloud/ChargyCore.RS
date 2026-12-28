@@ -89,7 +89,8 @@ impl TrustPolicy {
         }
         Ok(Self {
             certificates: policy.items("certificates")
-                .map(|entry| Certificate { name: text(entry, "name"), data: text(entry, "xml").unwrap_or_default().into_bytes() }).collect(),
+                .map(|entry| Certificate { name: text(entry, "name"), data: text(entry, "xml").unwrap_or_default().into_bytes() })
+                .collect(),
             trusted_keys: policy.items("trustedKeys").map(|key| TrustedKey {
                 key_id: text(key, "keyId"),
                 laboratory_code: text(key, "laboratoryCode"),
@@ -121,3 +122,6 @@ pub(crate) fn is_certificate_xml(text: &str) -> bool {
 pub(crate) fn is_certificate_mcbor(data: &[u8]) -> bool {
     certificate::binary(data).is_some_and(|data| certificate::translated(&data).is_ok())
 }
+
+#[cfg(test)]
+mod tests;

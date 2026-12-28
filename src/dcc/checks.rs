@@ -431,7 +431,8 @@ fn check_connector(profile: &Profile, usage: &Usage<'_>, report: &mut Report) ->
     let tolerance = square(&calibrated.factor).mul(&square(&calibrated.standard).add(&square(uncertainty)));
     let is_degraded = excess > Decimal::zero() && square(&excess) > tolerance;
     let excess = excess.max(Decimal::zero());
-    let text = if *observed < 1i64.into() { format!("{} mΩ", clean(&observed.scale10(3), 6)) } else { format!("{} Ω", clean(observed, 6)) };
+    let is_small = *observed < 1i64.into();
+    let text = if is_small { format!("{} mΩ", clean(&observed.scale10(3), 6)) } else { format!("{} Ω", clean(observed, 6)) };
     let mut check = json!({
         "status": if is_degraded { "degraded" } else { "withinCalibratedBounds" },
         "calibratedResistance": calibrated.text,

@@ -38,6 +38,9 @@ pub struct Document {
     pub sha256: String,
     /// Otherwise the reason why it is none.
     pub root: Result<Element, String>,
+    /// The identifications of all devices the certificate is about, even when
+    /// it violates the schema, because its owner should get to know that.
+    pub names: Vec<String>,
     signed: Signed,
 }
 
@@ -52,7 +55,8 @@ pub fn is_root(root: &Element) -> bool {
 }
 
 pub fn is_xml(text: &str) -> bool {
-    text.trim_start().starts_with('<') && text.contains("digitalCalibrationCertificate") && document::parse(text).is_ok_and(|root| is_root(&root))
+    text.trim_start().starts_with('<') && text.contains("digitalCalibrationCertificate")
+        && document::parse(text).is_ok_and(|root| is_root(&root))
 }
 
 /// The bytes of a binary certificate, which may also be written in hexadecimal notation.
@@ -79,43 +83,49 @@ pub fn translated(data: &[u8]) -> Result<(Translated, bool), Error> {
     }
 }
 
-/// Reads the XML form. The first reason is about the text, the second one about its meaning.
-fn read(xml: &str, allow_final: bool) -> Result<Element, [Option<Error>; 2]> {
-    let root = document::parse(xml).map_err(|error| [Some(error), None])?;
-    validation::validate(&root, allow_final).map_err(|error| [Some(error), None])?;
-    consistency::check(&root).map_err(|error| [None, Some(error)])?;
-    Ok(root)
+fn names(root: &Element) -> Vec<String> {
+    let items = root.dcc("administrativeData").and_then(|data| data.dcc("items"));
+    let of = |items| identifications(items).chain(all_items(items).into_iter().flat_map(identifications)).collect();
+    items.filter(|_| consistency::check(root).is_ok()).map(of).unwrap_or_default()
 }
 
 impl Document {
     pub fn new(data: &[u8], allow_final: bool) -> Self {
         let binary = binary(data);
         let sha256 = to_hex(&sha256(binary.as_deref().unwrap_or(data)));
-        let invalid = |kind: &str, error: Error| format!("{kind} failed PTB v3.4.0 / D-SI v2.3.0 XSD validation: {}", error.message());
-        let Some(binary) = binary else {
-            let text = text_of(data);
-            let root = read(&text, allow_final).map_err(|reasons| match reasons {
-                [Some(error), _] => invalid("DCC", error),
-                _ => "DCC XML could not be parsed into a DigitalCalibrationCertificate domain model.".into(),
-            });
-            return Self { sha256, root, signed: Signed::Xml(text) };
+        let is_binary = binary.is_some();
+        let invalid = |error: Error| {
+            let kind = if is_binary { "mCBOR-DCC" } else { "DCC" };
+            format!("{kind} failed PTB v3.4.0 / D-SI v2.3.0 XSD validation: {}", error.message())
         };
         let failed = |error: Error| format!("mCBOR-DCC decoding failed: {}", error.message());
-        match translated(&binary) {
-            Err(error) => Self { sha256, root: Err(failed(error)), signed: Signed::Nothing },
-            Ok((certificate, is_signed)) => {
-                let root = read(&certificate.xml, allow_final).map_err(|reasons| match reasons {
-                    [Some(error), _] => invalid("mCBOR-DCC", error),
-                    [_, error] => failed(error.unwrap_or_else(|| Error::new("Inconsistent values"))),
-                });
-                let signed = match certificate.signatures {
-                    _ if is_signed => Signed::Cose(binary.into_owned()),
-                    0 => Signed::Nothing,
-                    _ => Signed::Preserved(certificate.xml),
-                };
-                Self { sha256, root, signed }
+
+        let (root, signed) = if let Some(binary) = binary {
+            match translated(&binary) {
+                Err(error) => (Err(failed(error)), Signed::Nothing),
+                Ok((certificate, is_signed)) => {
+                    let root = document::parse_translated(&certificate.xml).map_err(invalid);
+                    (root, match certificate.signatures {
+                        _ if is_signed => Signed::Cose(binary.into_owned()),
+                        0 => Signed::Nothing,
+                        _ => Signed::Preserved(certificate.xml),
+                    })
+                }
             }
-        }
+        } else {
+            let text = text_of(data);
+            (document::parse(&text).map_err(invalid), Signed::Xml(text))
+        };
+        let names = root.as_ref().map(names).unwrap_or_default();
+        let root = root.and_then(|root| {
+            validation::validate(&root, allow_final).map_err(invalid)?;
+            consistency::check(&root).map_err(|error| match is_binary {
+                true => failed(error),
+                false => "DCC XML could not be parsed into a DigitalCalibrationCertificate domain model.".into(),
+            })?;
+            Ok(root)
+        });
+        Self { sha256, root, names, signed }
     }
 
     fn check(&self, keys: Keys<'_>, policy: SignaturePolicy) -> Outcome {
@@ -124,12 +134,6 @@ impl Document {
             Signed::Cose(data) => cose::verify(data, keys, policy),
             Signed::Nothing => Failure::Unsigned.into(),
         }
-    }
-
-    /// The identifications of all devices the certificate is about.
-    pub fn identifications(&self) -> Vec<String> {
-        let Some(items) = self.root.as_ref().ok().and_then(|root| root.dcc("administrativeData")?.dcc("items")) else { return Vec::new() };
-        identifications(items).chain(all_items(items).into_iter().flat_map(identifications)).collect()
     }
 }
 
@@ -212,7 +216,11 @@ impl Signature {
         let of = |integrity| Self { integrity, signer, is_policy_satisfied: false, outcome: Outcome::default() };
         let embedded = || document.check(Keys::Embedded, SignaturePolicy::default());
 
-        let outcome = if trust.keys.is_empty() { embedded() } else { document.check(Keys::Trusted(&trust.keys), trust.policy.signature_policy) };
+        let outcome = if trust.keys.is_empty() {
+            embedded()
+        } else {
+            document.check(Keys::Trusted(&trust.keys), trust.policy.signature_policy)
+        };
         let Some(failure) = &outcome.failure else {
             if trust.keys.is_empty() {
                 let details = "signature is mathematically intact, but no trusted laboratory public keys are configured (no TOFU).";
@@ -223,7 +231,8 @@ impl Signature {
         };
         match failure {
             Failure::Unsigned if matches!(document.signed, Signed::Nothing) => {
-                report("DCC_UNSIGNED", "error", "Binary mCBOR-DCC carries neither an RFC 9052 COSE_Sign signature nor preserved W3C XMLDSig signatures.".into());
+                let details = "Binary mCBOR-DCC carries neither an RFC 9052 COSE_Sign signature nor preserved W3C XMLDSig signatures.";
+                report("DCC_UNSIGNED", "error", details.into());
                 of("unsigned")
             }
             Failure::Unsigned => {
@@ -232,7 +241,8 @@ impl Signature {
                 of("unsigned")
             }
             Failure::NoEmbeddedKey if trust.keys.is_empty() => {
-                let details = "signature could not be checked because neither trusted laboratory keys nor an embedded public key are present.";
+                let details = "signature could not be checked because neither trusted laboratory keys \
+                    nor an embedded public key are present.";
                 report("DCC_NO_TRUST_ANCHORS", "informational", format!("{label} {details}"));
                 of("notCheckable")
             }

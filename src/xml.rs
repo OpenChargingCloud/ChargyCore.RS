@@ -8,14 +8,59 @@
 
 pub use roxmltree::{Document, Node};
 
-use crate::error::{Error, Result};
+use crate::error::{bail, Error, Result};
 use crate::i18n::Text;
 use crate::json::Value;
 
+/// The parser calls itself for every level, so more of them could exhaust the stack.
+const MAX_DEPTH: usize = 100;
+
 /// Entities are resolved within strict limits, external ones never.
 pub fn parse(text: &str) -> Result<Document<'_>> {
+    if is_too_deep(text) {
+        bail!("The XML elements are nested too deeply");
+    }
     let options = roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };
     Document::parse_with_options(text, options).map_err(|e| Error::new(e.to_string()))
+}
+
+fn is_too_deep(text: &str) -> bool {
+    // Entities can contain each other up to ten times.
+    let (mut depth, mut within_entities, mut rest) = (0usize, 0, text);
+    while let Some(at) = rest.find('<') {
+        rest = &rest[at..];
+        let skipped = [("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>")].into_iter().find(|(start, _)| rest.starts_with(start));
+        if let Some((start, end)) = skipped {
+            let Some(end) = rest[start.len()..].find(end) else { return false };
+            rest = &rest[start.len() + end..];
+            continue;
+        }
+        let (is_declaration, is_end) = (rest.starts_with("<!"), rest.starts_with("</"));
+        // A tag ends with the first bracket which is not quoted.
+        let (mut quote, mut end) = (None, rest.len());
+        for (index, char) in rest.char_indices().skip(1) {
+            match (quote, char) {
+                (Some(open), _) if open == char => quote = None,
+                (Some(_), '<') => within_entities += 1,
+                (None, '"' | '\'') => quote = Some(char),
+                (None, '>') | (None, '[') if char == '>' || is_declaration => {
+                    end = index;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        if is_end {
+            depth = depth.saturating_sub(1);
+        } else if !is_declaration && !rest[..end].ends_with('/') {
+            depth += 1;
+        }
+        if depth > MAX_DEPTH || within_entities > MAX_DEPTH / 10 {
+            return true;
+        }
+        rest = &rest[end..];
+    }
+    false
 }
 
 /// The default namespace of the document. An empty one means none.
@@ -93,5 +138,19 @@ mod tests {
         assert_eq!(description(root).unwrap()["de"], "x");
         assert_eq!(default_namespace(&parse("<a xmlns=''/>").unwrap()), None);
         assert_eq!(normalize_text("\u{feff}<a>\r\n <b> x </b>\n</a> "), "<a><b> x </b></a>");
+    }
+
+    #[test]
+    fn hostile_depth() {
+        let nested = |start: &str, depth: usize| format!("{start}{}{}", "<a b='/>'>".repeat(depth), "</a>".repeat(depth));
+        assert!(parse(&nested("", 100)).is_ok());
+        for start in ["", "<!-- </a> -->", "<!DOCTYPE a [<!ENTITY e '<!--'>]>", "<?x </a> ?>"] {
+            assert!(parse(&nested(start, 100)).is_ok(), "{start}");
+            assert!(parse(&nested(start, 100_000)).is_err(), "{start}");
+        }
+        let flat = format!("<a>{}</a>", "<b/><c x='1'></c><!-- <d> --><![CDATA[<e>]]>".repeat(1000));
+        assert!(parse(&flat).is_ok());
+        let entity = format!("<!DOCTYPE a [<!ENTITY e \"{}{}\">]><a>&e;</a>", "<a>".repeat(5000), "</a>".repeat(5000));
+        assert!(parse(&entity).is_err());
     }
 }

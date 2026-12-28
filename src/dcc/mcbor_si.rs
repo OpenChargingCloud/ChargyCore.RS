@@ -17,18 +17,38 @@ use crate::error::{bail, Result};
 /// See the types of the [certificate](super::mcbor). A column of a list which
 /// `%` marks says in its name whether the limit belongs to the interval.
 const TYPES: &str = "
-    real = uniqueId=uniqueID label quantityKind=quantityType:pid value:decimal unit unitPid:pid significantDigit:int dateTime uncertainty=measurementUncertaintyUnivariate:univariate
-    constant = uniqueId=uniqueID label quantityKind=quantityType:pid value:decimal unit unitPid:pid significantDigit:int dateTime valueStandardMU:decimal +distribution +degrees
-    realInterval = label lower=valueLowerBound%:decimal upper=valueUpperBound%:decimal unit unitPid:pid quantityKind=quantityType:pid dateTime
-    realIntervalXMLList = labels=labelXMLList:texts lowerBounds=valueLowerBound%XMLList:decimals upperBounds=valueUpperBound%XMLList:decimals units=unitXMLList:texts unitPids=unitPid:pids quantityKinds=quantityType:pids dateTimes=dateTimeXMLList:texts
-    realList = label dateTime listQuantityKind=listQuantityType:pid listUnit listUnitPid:pid listSignificantDigit:int listUnivariateUncertainty=listMeasurementUncertaintyUnivariate:univariate items:quantities multivariateUncertainty=measurementUncertaintyMultivariate:multivariate
-    realListXMLList = uniqueIds=uniqueIDXMLList:texts labels=labelXMLList:texts quantityKinds=quantityType:pids values=valueXMLList:decimals units=unitXMLList:texts unitPids=unitPid:pids significantDigits=significantDigitXMLList:ints dateTimes=dateTimeXMLList:texts univariateUncertainties=measurementUncertaintyUnivariateXMLList:columns multivariateUncertainty=measurementUncertaintyMultivariateXMLList:multivariate
-    complex.cartesian = componentUniqueIds=uniqueIDXMLList:texts label quantityKind=quantityType:pid first=valueReal:decimal second=valueImag:decimal unit unitPid:pid dateTime bivariateUncertainty=measurementUncertaintyBivariate:multivariate
-    complex.polar = componentUniqueIds=uniqueIDXMLList:texts label quantityKind=quantityType:pid first=valueMagnitude:decimal second=valuePhase:decimal unit unitPhase unitPid:pid unitPhasePid=unitPhPid:pid dateTime bivariateUncertainty=measurementUncertaintyBivariate:multivariate
-    complexList = label dateTime listQuantityKind=listQuantityType:pid listUnit listUnitPhase listUnitPid:pid listUnitPhasePid=listUnitPhPid:pid listBivariateUncertainty=listMeasurementUncertaintyBivariate:multivariate items:quantities multivariateUncertainty=measurementUncertaintyMultivariate:multivariate
-    complexListXMLList.cartesian = labels=labelXMLList:texts quantityKinds=quantityType:pids firstComponents=valueRealXMLList:decimals secondComponents=valueImagXMLList:decimals units=unitXMLList:texts unitPids=unitPid:pids +complexEnd
-    complexListXMLList.polar = labels=labelXMLList:texts quantityKinds=quantityType:pids firstComponents=valueMagnitudeXMLList:decimals secondComponents=valuePhaseXMLList:decimals units=unitXMLList:texts phaseUnits=unitPhaseXMLList:texts unitPids=unitPid:pids phaseUnitPids=unitPhPid:pids +complexEnd
-    complexEnd = dateTimes=dateTimeXMLList:texts bivariateUncertainty=measurementUncertaintyBivariateXMLList:multivariate multivariateUncertainty=measurementUncertaintyMultivariateXMLList:multivariate
+    real = uniqueId=uniqueID label quantityKind=quantityType:pid value:decimal unit unitPid:pid significantDigit:int dateTime \
+        uncertainty=measurementUncertaintyUnivariate:univariate
+    constant = uniqueId=uniqueID label quantityKind=quantityType:pid value:decimal unit unitPid:pid significantDigit:int dateTime \
+        valueStandardMU:decimal +distribution +degrees
+    realInterval = label lower=valueLowerBound%:decimal upper=valueUpperBound%:decimal unit unitPid:pid \
+        quantityKind=quantityType:pid dateTime
+    realIntervalXMLList = labels=labelXMLList:texts lowerBounds=valueLowerBound%XMLList:decimals \
+        upperBounds=valueUpperBound%XMLList:decimals units=unitXMLList:texts unitPids=unitPid:pids quantityKinds=quantityType:pids \
+        dateTimes=dateTimeXMLList:texts
+    realList = label dateTime listQuantityKind=listQuantityType:pid listUnit listUnitPid:pid listSignificantDigit:int \
+        listUnivariateUncertainty=listMeasurementUncertaintyUnivariate:univariate items:quantities \
+        multivariateUncertainty=measurementUncertaintyMultivariate:multivariate
+    realListXMLList = uniqueIds=uniqueIDXMLList:texts labels=labelXMLList:texts quantityKinds=quantityType:pids \
+        values=valueXMLList:decimals units=unitXMLList:texts unitPids=unitPid:pids significantDigits=significantDigitXMLList:ints \
+        dateTimes=dateTimeXMLList:texts univariateUncertainties=measurementUncertaintyUnivariateXMLList:columns \
+        multivariateUncertainty=measurementUncertaintyMultivariateXMLList:multivariate
+    complex.cartesian = componentUniqueIds=uniqueIDXMLList:texts label quantityKind=quantityType:pid first=valueReal:decimal \
+        second=valueImag:decimal unit unitPid:pid dateTime bivariateUncertainty=measurementUncertaintyBivariate:multivariate
+    complex.polar = componentUniqueIds=uniqueIDXMLList:texts label quantityKind=quantityType:pid first=valueMagnitude:decimal \
+        second=valuePhase:decimal unit unitPhase unitPid:pid unitPhasePid=unitPhPid:pid dateTime \
+        bivariateUncertainty=measurementUncertaintyBivariate:multivariate
+    complexList = label dateTime listQuantityKind=listQuantityType:pid listUnit listUnitPhase listUnitPid:pid \
+        listUnitPhasePid=listUnitPhPid:pid listBivariateUncertainty=listMeasurementUncertaintyBivariate:multivariate items:quantities \
+        multivariateUncertainty=measurementUncertaintyMultivariate:multivariate
+    complexListXMLList.cartesian = labels=labelXMLList:texts quantityKinds=quantityType:pids \
+        firstComponents=valueRealXMLList:decimals secondComponents=valueImagXMLList:decimals units=unitXMLList:texts \
+        unitPids=unitPid:pids +complexEnd
+    complexListXMLList.polar = labels=labelXMLList:texts quantityKinds=quantityType:pids \
+        firstComponents=valueMagnitudeXMLList:decimals secondComponents=valuePhaseXMLList:decimals units=unitXMLList:texts \
+        phaseUnits=unitPhaseXMLList:texts unitPids=unitPid:pids phaseUnitPids=unitPhPid:pids +complexEnd
+    complexEnd = dateTimes=dateTimeXMLList:texts bivariateUncertainty=measurementUncertaintyBivariateXMLList:multivariate \
+        multivariateUncertainty=measurementUncertaintyMultivariateXMLList:multivariate
     hybrid = representations:quantities
     list = label dateTime children:quantities
     distribution = distribution distributionParameter1=distrParameter1:decimal distributionParameter2=distrParameter2:decimal
@@ -36,8 +56,10 @@ const TYPES: &str = "
     correlations = values=valueCorrelation:probabilities correlatedQuantityIds=correlatedQuantityID:texts
     standardMU = valueStandardMU:decimal +distribution +degrees
     expandedMU = valueExpandedMU:decimal coverageFactor:decimal coverageProbability:probability +distribution +degrees
-    coverageIntervalMU = valueStandardMU:decimal intervalMin:decimal intervalMax:decimal coverageProbability:probability +distribution +degrees
-    dependenciesMU = valueStandardMU:decimal labels=label:texts inputQuantityIds=inputQuantityID:texts valueContributionsMU=valueContributionMU:decimals effectiveDegreesOfFreedom:degrees
+    coverageIntervalMU = valueStandardMU:decimal intervalMin:decimal intervalMax:decimal coverageProbability:probability \
+        +distribution +degrees
+    dependenciesMU = valueStandardMU:decimal labels=label:texts inputQuantityIds=inputQuantityID:texts \
+        valueContributionsMU=valueContributionMU:decimals effectiveDegreesOfFreedom:degrees
     region = coverageFactor:decimal coverageProbability:probability distribution degreesOfFreedom:degrees
     covariance = value:decimal unit
 ";
@@ -65,7 +87,7 @@ pub fn decimal(value: &CborValue, positional: bool) -> Result<String> {
         CborValue::Int(number) => return Ok(number.to_string()),
         CborValue::Tag(4, pair) => match &**pair {
             CborValue::Array(pair) => match &pair[..] {
-                [CborValue::Int(exponent), CborValue::Int(digits)] => (digits.to_string(), exponent.to_string().parse::<i64>().unwrap_or(i64::MAX)),
+                [CborValue::Int(exponent), CborValue::Int(digits)] => (digits.to_string(), exponent.to_i64().unwrap_or(i64::MAX)),
                 _ => bail!("Invalid decimal fraction"),
             },
             _ => bail!("Invalid decimal fraction"),
@@ -97,7 +119,8 @@ pub fn quantity(value: &CborValue) -> Result<Element> {
     let kind = map.text("dsi")?;
     let form = match kind {
         "complex" | "complexListXMLList" => format!("{kind}.{}", map.text("form")?),
-        "real" | "constant" | "realInterval" | "realIntervalXMLList" | "realList" | "realListXMLList" | "complexList" | "hybrid" | "list" => kind.into(),
+        "real" | "constant" | "realInterval" | "realIntervalXMLList" | "realList" | "realListXMLList" | "complexList" | "hybrid"
+        | "list" => kind.into(),
         _ => bail!("Unknown quantity '{kind}'"),
     };
     let mut quantity = structure(kind, &map, &form)?;
@@ -209,7 +232,8 @@ fn multivariate(name: &str, value: &CborValue) -> Result<Element> {
             let kind @ ("ellipsoidal" | "rectangular") = map.text("regionKind")? else { bail!("Unknown kind of region") };
             let mut matrix = element(SI, &format!("covarianceMatrix{suffix}"));
             for column in items(map.required("covarianceMatrix")?)? {
-                let cells = items(column)?.iter().map(|cell| structure("covariance", &Map::read(cell)?, "covariance")).collect::<Result<Vec<_>>>()?;
+                let cells = items(column)?.iter().map(|cell| structure("covariance", &Map::read(cell)?, "covariance"));
+                let cells = cells.collect::<Result<Vec<_>>>()?;
                 let mut column = element(SI, &format!("column{suffix}"));
                 if suffix.is_empty() {
                     column.children = cells.into_iter().map(Node::Element).collect();
@@ -255,7 +279,9 @@ fn measurement(value: &CborValue) -> Result<Element> {
         UnitExpr::Product(factors) => factors.iter().map(|factor| (&factor.unit, factor.exponent)).collect(),
     };
     // The prefix would be raised to the power of the unit as well.
-    let can_have_prefix = factors.first().is_some_and(|(unit, exponent)| exponent.is_one() && ![SQUARE_METER, CUBIC_METER].contains(&unit.id()));
+    let can_have_prefix = factors.first().is_some_and(|(unit, exponent)| {
+        exponent.is_one() && ![SQUARE_METER, CUBIC_METER].contains(&unit.id())
+    });
     let prefix = if can_have_prefix { measurement.prefix() } else { Prefix::None };
     let power = i64::from(measurement.prefix().exponent()) - i64::from(prefix.exponent());
     let scaled = |number: &metrological_cbor::Decimal, power: i64| match number.exponent() {
@@ -265,7 +291,9 @@ fn measurement(value: &CborValue) -> Result<Element> {
 
     let mut unit = String::new();
     for (index, (factor, exponent)) in factors.iter().enumerate() {
-        let Some((_, name)) = UNITS.iter().find(|(id, _)| *id == factor.id()) else { bail!("The digital SI has no unit '{}'", factor.symbol()) };
+        let Some((_, name)) = UNITS.iter().find(|(id, _)| *id == factor.id()) else {
+            bail!("The digital SI has no unit '{}'", factor.symbol());
+        };
         match (index, prefix) {
             (0, Prefix::Kilo) if factor.id() == GRAM => unit += r"\kilogram",
             (0, prefix) if prefix != Prefix::None => unit += &format!("\\{}{name}", format!("{prefix:?}").to_lowercase()),
