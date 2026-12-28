@@ -49,6 +49,15 @@ pub fn from_hex_lossy(hex: &str) -> Vec<u8> {
     }).collect()
 }
 
+/// Hexadecimal text as `Buffer.from(text, "hex")` reads it: everything from the
+/// first pair on that is no number is ignored.
+pub fn from_hex_prefix(hex: &str) -> Vec<u8> {
+    hex.as_bytes().chunks_exact(2).map_while(|pair| {
+        let digit = |c: u8| (c as char).to_digit(16);
+        Some((digit(pair[0])? << 4 | digit(pair[1])?) as u8)
+    }).collect()
+}
+
 pub fn to_base64(bytes: &[u8]) -> String {
     STANDARD.encode(bytes)
 }
@@ -212,6 +221,8 @@ mod tests {
         assert_eq!(from_hex("0a FF\n").unwrap(), [10, 255]);
         assert!(from_hex("0").is_err() && from_hex("zz").is_err() && from_hex("ä0").is_err());
         assert_eq!(from_hex_lossy("0ag15"), [10, 0]);
+        assert_eq!(from_hex_prefix("0aFFx011"), [10, 255]);
+        assert_eq!(from_hex_prefix("0aä0"), [10]);
         for text in ["_-8=", "/+8", " / + 8 = garbage"] {
             assert_eq!(from_base64(text), [0xff, 0xef], "{text}");
         }
