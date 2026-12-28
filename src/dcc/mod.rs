@@ -6,6 +6,12 @@
 
 //! Digital calibration certificates (DCC) of the energy meters.
 
+mod document;
+mod keys;
+mod schema;
+mod signature;
+mod validation;
+
 use crate::json::Value;
 
 /// A certificate, as XML or as metrological CBOR.
