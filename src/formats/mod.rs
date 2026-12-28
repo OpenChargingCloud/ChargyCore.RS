@@ -153,22 +153,21 @@ pub(crate) fn combine(current: Option<SessionVerificationResult>, next: SessionV
 
 /// Checks every reading and stores its `result`.
 pub(crate) fn verify_readings(session: &mut Value, origin: &mut SessionOrigin, verify: impl FnMut(ReadingContext<'_>) -> Checked) {
-    verify_series(session, origin, 0, verify);
+    verify_series(session, origin, |_| true, verify);
 }
 
 /// The same for formats with a start and a stop reading. A series with less
 /// than two readings proves no energy, so its readings get no result.
 pub(crate) fn verify_complete_series(session: &mut Value, origin: &mut SessionOrigin, verify: impl FnMut(ReadingContext<'_>) -> Checked) {
-    verify_series(session, origin, 2, verify);
+    verify_series(session, origin, |measurement| measurement.items("values").len() >= 2, verify);
 }
 
-fn verify_series(session: &mut Value, origin: &mut SessionOrigin, minimum: usize, mut verify: impl FnMut(ReadingContext<'_>) -> Checked) {
+/// As [`verify_readings`], but only for the series that are `relevant`.
+pub(crate) fn verify_series(session: &mut Value, origin: &mut SessionOrigin, relevant: impl Fn(&Value) -> bool,
+                            mut verify: impl FnMut(ReadingContext<'_>) -> Checked) {
     let mut results = Vec::new();
-    for (measurement_index, measurement) in session.items("measurements").enumerate() {
-        if measurement.items("values").len() < minimum {
-            continue;
-        }
-        for (index, reading) in measurement.items("values").enumerate() {
+    for (measurement_index, measurement) in session.items("measurements").enumerate().filter(|(_, m)| relevant(m)) {
+        for (index, reading) in measurement.items("values").enumerate().filter(|(_, r)| r.is_object()) {
             let checked = verify(ReadingContext { session, measurement, reading, measurement_index, index });
             results.push((measurement_index, index, checked));
         }
@@ -406,4 +405,44 @@ pub(crate) fn reading_details(details: &Details<'_>, context: ReadingContext<'_>
         _ => return Err(crate::Error::new("Invalid measurement!")),
     };
     build(details, context).map(without_nulls)
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+    use crate::{Chargy, InputFile, Outcome};
+
+    pub fn verify(text: &str) -> Outcome {
+        Chargy::new(["en"]).verify(&[InputFile::new("test", text)])
+    }
+
+    pub fn record(text: &str) -> Record {
+        match verify(text) {
+            Outcome::Record(record) => record,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The status and the English reason of a file that is no record.
+    pub fn failure(text: &str) -> (SessionVerificationResult, String) {
+        match verify(text) {
+            Outcome::Failed(result) => {
+                (result.status, result.message.and_then(|m| Some(m.get("en")?.as_str()?.to_string())).unwrap_or_default())
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    pub fn session(record: &Record) -> &Value {
+        &record.json["chargingSessions"][0]
+    }
+
+    pub fn session_status(record: &Record) -> &str {
+        session(record)["verificationResult"]["status"].as_str().unwrap_or_default()
+    }
+
+    /// The status of every reading of the first series.
+    pub fn statuses(record: &Record) -> Vec<VerificationResult> {
+        session(record)["measurements"][0].items("values").filter_map(reading_status).collect()
+    }
 }

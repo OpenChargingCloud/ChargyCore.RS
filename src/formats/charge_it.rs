@@ -489,6 +489,28 @@ mod tests {
     }
 
     #[test]
+    fn alfen_meters_in_both_containers() {
+        let container = include_str!("../../tests/fixtures/alfen/ALFEN-Testdata-03_SAFEXMLContainer_withExtensions.xml");
+        let data_sets = container.split('<').filter_map(|part| part.find("AP;").map(|at| part[at..].trim()));
+        let values: Vec<Value> = data_sets.map(|data| json!({ "@context": "ALFEN", "payload": data })).collect();
+        assert_eq!(values.len(), 2);
+        let later = json!({ "@context": "https://www.chargeit-mobility.com/contexts/charging-station-json-v1", "@id": "1" });
+        for mut document in [json(EMH).unwrap(), later] {
+            document["signedMeterValues"] = values.clone().into();
+            let Outcome::Record(record) = verify(&document) else { panic!("{document}") };
+            assert_eq!(record.sessions().next().unwrap().status(), SessionVerificationResult::ValidSignature);
+
+            let mut signature = values[1]["payload"].as_str().unwrap().rsplitn(3, ';').map(str::to_string).collect::<Vec<_>>();
+            let first = if signature[1].starts_with('A') { "B" } else { "A" };
+            signature[1].replace_range(..1, first);
+            signature.reverse();
+            document["signedMeterValues"][1]["payload"] = signature.join(";").into();
+            let Outcome::Record(record) = verify(&document) else { panic!("{document}") };
+            assert_eq!(record.sessions().next().unwrap().status(), SessionVerificationResult::InvalidSignature);
+        }
+    }
+
+    #[test]
     fn one_scale_for_all_readings() {
         let mut document = json(EMH).unwrap();
         document["signedMeterValues"][1]["measuredValue"]["scale"] = 3.into();

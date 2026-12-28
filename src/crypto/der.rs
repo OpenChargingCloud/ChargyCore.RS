@@ -17,6 +17,8 @@ const NULL: u8 = 0x05;
 const OBJECT_IDENTIFIER: u8 = 0x06;
 const SEQUENCE: u8 = 0x30;
 
+const EC_PUBLIC_KEY: &str = "1.2.840.10045.2.1";
+
 /// The integers of an ECDSA signature.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EcdsaSignature {
@@ -136,6 +138,64 @@ pub fn subject_public_key_info(der: &[u8]) -> Result<SubjectPublicKeyInfo> {
     }
 }
 
+fn element(tag: u8, content: &[u8]) -> Vec<u8> {
+    let length = content.len().to_be_bytes();
+    let length = &length[length.iter().take_while(|b| **b == 0).count()..];
+    let mut out = vec![tag];
+    match length {
+        [] => out.push(0),
+        [short] if *short < 0x80 => out.push(*short),
+        long => {
+            out.push(0x80 | long.len() as u8);
+            out.extend(long);
+        }
+    }
+    out.extend(content);
+    out
+}
+
+/// `oid` has to be a valid object identifier in dotted notation.
+fn encode_object_identifier(oid: &str) -> Vec<u8> {
+    let mut arcs = oid.split('.').map(|arc| arc.parse::<u64>().unwrap_or(0));
+    // The first two arcs share one number.
+    let first = arcs.next().unwrap_or(0) * 40 + arcs.next().unwrap_or(0);
+    let mut content = Vec::new();
+    for arc in std::iter::once(first).chain(arcs) {
+        let groups = (64 - arc.leading_zeros()).div_ceil(7).max(1);
+        content.extend((0..groups).rev().map(|i| (arc >> (7 * i)) as u8 & 0x7f | if i > 0 { 0x80 } else { 0 }));
+    }
+    element(OBJECT_IDENTIFIER, &content)
+}
+
+/// The DER form of a key that is given as plain bytes.
+pub fn encode_public_key_info(algorithm: &str, parameter: Option<&str>, public_key: &[u8]) -> Vec<u8> {
+    let mut identifier = encode_object_identifier(algorithm);
+    identifier.extend(parameter.map(encode_object_identifier).unwrap_or_default());
+    element(SEQUENCE, &[element(SEQUENCE, &identifier), element(BIT_STRING, &[&[0], public_key].concat())].concat())
+}
+
+/// As [`encode_public_key_info`] for a point of a named elliptic curve.
+pub fn encode_ec_public_key_info(curve: &str, point: &[u8]) -> Vec<u8> {
+    encode_public_key_info(EC_PUBLIC_KEY, Some(curve), point)
+}
+
+/// The key of a SubjectPublicKeyInfo that is not on an elliptic curve in
+/// Weierstrass form. `None` for elliptic curves and for everything broken.
+pub(crate) fn raw_key_material(der: &[u8]) -> Option<Vec<u8>> {
+    let content = |bytes, expected| match read(bytes) {
+        Ok((tag, content, rest)) if tag == expected => Some((content, rest)),
+        _ => None,
+    };
+    let (info, _) = content(der, SEQUENCE)?;
+    let (algorithm, rest) = content(info, SEQUENCE)?;
+    let (oid, _) = content(algorithm, OBJECT_IDENTIFIER)?;
+    let (bits, _) = content(rest, BIT_STRING)?;
+    match bits.split_first()? {
+        (0, key) if object_identifier(oid).ok()? != EC_PUBLIC_KEY => Some(key.to_vec()),
+        _ => None,
+    }
+}
+
 fn positive_integer(bytes: &[u8]) -> Result<BigUint> {
     match bytes {
         [] => bail!("Empty ASN.1 DER INTEGER."),
@@ -185,6 +245,20 @@ mod tests {
         for bad in ["", "80", "2a80", "2a86"] {
             assert!(object_identifier(&from_hex(bad).unwrap()).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn public_keys_round_trip() {
+        for length in [1, 65, 133, 1312, 70_000] {
+            let key = vec![4; length];
+            let der = encode_ec_public_key_info("1.3.36.3.3.2.8.1.1.11", &key);
+            let info = subject_public_key_info(&der).unwrap();
+            assert_eq!((info.parameter_oid.as_deref(), &info.public_key), (Some("1.3.36.3.3.2.8.1.1.11"), &key));
+            assert_eq!(raw_key_material(&der), None);
+        }
+        let der = encode_public_key_info("2.16.840.1.101.3.4.3.17", None, &[1, 2]);
+        assert_eq!(subject_public_key_info(&der).unwrap().algorithm_oid, "2.16.840.1.101.3.4.3.17");
+        assert_eq!(raw_key_material(&der), Some(vec![1, 2]));
     }
 
     #[test]
