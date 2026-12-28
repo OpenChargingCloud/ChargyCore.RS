@@ -42,6 +42,23 @@ pub struct ReplayRecord {
     pub(crate) implementation: Software,
 }
 
+impl ReplayRecord {
+    /// Whether the report and the policy are exactly those of the package.
+    pub fn is_reproduced(&self) -> bool {
+        self.reproduced
+    }
+    pub fn report_matches(&self) -> bool {
+        self.report_matches
+    }
+    pub fn policy_matches(&self) -> bool {
+        self.policy_matches
+    }
+    /// Whether the reports are equal, no matter which software wrote them.
+    pub fn findings_match(&self) -> bool {
+        self.findings_match
+    }
+}
+
 /// What the signer of an endorsement says.
 #[derive(Debug, Clone)]
 pub struct EndorsementInput<'a> {

@@ -22,6 +22,7 @@ mod history;
 mod identity;
 mod log;
 mod long_term;
+mod package;
 mod policy;
 mod quorum;
 mod report;
@@ -46,9 +47,16 @@ pub use identity::{
 };
 
 pub use long_term::{LongTermOptions, LongTermReport, LONG_TERM_REPORT_CONTENT_TYPE};
+pub use package::{
+    create_package, open_package, report_differences, reproduce_package, EvidencePackage, PackageOptions, PackageTrust, ReplayPolicy,
+    Reproduction, SoftwareEvidence, MANIFEST_CONTENT_TYPE,
+};
 pub use policy::{AlgorithmStatus, CryptoAssessment, KeyStatus, PolicyTimeline, Preservation};
 pub use quorum::{TimeAuthority, TimeQuorum};
-pub use report::{VerificationReport, REPORT_CONTENT_TYPE};
+pub use report::{
+    component_inventory, create_report, repeat_report, LocalReport, MeterKeyTrust, ReportOptions, VerificationPolicy, VerificationReport,
+    REPORT_CONTENT_TYPE,
+};
 pub use rfc3161::{rfc3161_request, Rfc3161Timestamp, TsaCertificate};
 pub use rounds::{
     append_time_round, is_extension, original_package, time_round_request, time_targets, ConfirmedTime, TimeRoundRequest, TimeTarget,

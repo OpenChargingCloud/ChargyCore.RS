@@ -90,8 +90,11 @@ pub struct VerifiedEvidence {
 /// Verifies one kind of proofs. What it trusts is its own configuration,
 /// never something a proof brings along.
 pub trait EvidenceVerifier: Send + Sync {
-    /// Whether it knows proofs with this `@context`.
-    fn supports(&self, context: &str) -> bool;
+    /// The `@context` of each kind of proof it knows.
+    fn supported_contexts(&self) -> Vec<&str>;
+    fn supports(&self, context: &str) -> bool {
+        self.supported_contexts().contains(&context)
+    }
     /// SHA-256 of the verifier's configuration in lower-case hex, so that a
     /// report can tell which trust anchors were used.
     fn policy_sha256(&self) -> &str;

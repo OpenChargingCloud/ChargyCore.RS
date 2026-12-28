@@ -243,8 +243,8 @@ impl Verifier {
 }
 
 impl EvidenceVerifier for Verifier {
-    fn supports(&self, context: &str) -> bool {
-        context == "example"
+    fn supported_contexts(&self) -> Vec<&str> {
+        vec!["example"]
     }
     fn policy_sha256(&self) -> &str {
         &self.digest

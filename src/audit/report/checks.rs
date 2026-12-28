@@ -10,8 +10,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::{schema, COSTS};
-use crate::bytes::{sha256, to_hex};
+use super::{hash, schema, COSTS};
 use crate::error::{bail, ensure, Result};
 use crate::ev::quantities::{coverage_factor, joules, joules_text, joules_uncertainty};
 use crate::ev::uncertainty::{energy_balance, BalancePolicy, EnergyTerm};
@@ -47,10 +46,6 @@ pub(super) fn check(report: &Value) -> Result<()> {
     let detailed = schema::version(report).is_some_and(|version| version >= 6);
     let balance_policy = policy.get("energyBalance").map(BalancePolicy::from_json);
     report.items("sessions").try_for_each(|session| check_session(session, balance_policy.as_ref(), detailed))
-}
-
-fn hash(value: &Value) -> String {
-    to_hex(&sha256(canonical(value).as_bytes()))
 }
 
 fn check_session(session: &Value, policy: Option<&BalancePolicy>, detailed: bool) -> Result<()> {

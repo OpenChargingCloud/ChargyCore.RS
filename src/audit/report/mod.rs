@@ -11,7 +11,14 @@
 //! it proves nothing: whoever wants to rely on it repeats the verification.
 
 mod checks;
+mod create;
+mod inventory;
+mod policy;
 mod schema;
+
+pub use create::{create_report, repeat_report, LocalReport, ReportOptions};
+pub use inventory::component_inventory;
+pub use policy::{MeterKeyTrust, VerificationPolicy};
 
 use metrological_cbor::{DecodeLimits, ReadingPolicy, UnitRegistry};
 use vanaheimr_cose::CoseKey;
@@ -28,6 +35,15 @@ const CONTEXT_PREFIX: &str = "https://open.charging.cloud/contexts/ChargyVerific
 /// Billing data of a session, in the order of a report.
 const COSTS: [&str; 3] = ["chargingTariffs", "chargingPeriods", "totalCosts"];
 
+/// SHA-256 in hexadecimal notation.
+pub(super) fn digest(data: &[u8]) -> String {
+    to_hex(&sha256(data))
+}
+
+fn hash(value: &Value) -> String {
+    digest(canonical(value).as_bytes())
+}
+
 /// A report with a known shape and without contradictions. It may still come
 /// from anybody.
 #[derive(Debug, Clone, PartialEq)]
@@ -41,7 +57,7 @@ impl VerificationReport {
 
     pub(crate) fn from_json(report: Value) -> Result<Self> {
         checks::check(&report)?;
-        Ok(Self(report))
+        json::parse(&canonical(&report)).map(Self)
     }
 
     pub fn as_json(&self) -> &Value {
@@ -69,7 +85,14 @@ impl VerificationReport {
     }
 
     pub fn sha256(&self) -> String {
-        to_hex(&sha256(self.to_text().as_bytes()))
+        digest(self.to_text().as_bytes())
+    }
+
+    /// Whether the report names exactly the sources and packages of this
+    /// inventory, see [`component_inventory`]. Where the inventory comes from
+    /// has to be checked by other means.
+    pub fn matches_inventory(&self, inventory: &Value) -> bool {
+        self.0["software"].get("components").is_some_and(|components| inventory::matches(components, inventory))
     }
 
     /// Metrological CBOR, in which energies are numbers with a unit. Signatures

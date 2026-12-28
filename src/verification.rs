@@ -207,6 +207,9 @@ impl ValidationRules {
     pub fn none() -> Self {
         Self(json!({}))
     }
+    pub fn as_json(&self) -> &Value {
+        &self.0
+    }
     fn session(&self, key: &str) -> Option<&Value> {
         self.0.get("chargingSession")?.get(key)
     }
