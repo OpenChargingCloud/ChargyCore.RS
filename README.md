@@ -82,5 +82,6 @@ cargo test
 
 ## License
 
-AGPL-3.0-only. The XML schemas in `src/dcc/schemas` are by the PTB, under the
-licence that lies next to them.
+AGPL-3.0-only. The XML schemas in `src/dcc/schemas` are by the PTB and the
+W3C, under the
+licences stated there.
