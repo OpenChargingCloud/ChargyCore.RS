@@ -16,7 +16,7 @@ use crate::json::{json, JsonExt, Value};
 use crate::model::{Issue, Level, Record, SessionCryptoResult, SessionOrigin, SessionVerificationResult, TotalEnergyPlausibility};
 use crate::obis::EnergyDirection;
 use crate::session_checks::{dimensions, outdated_algorithms};
-use crate::{dcc, ev, Chargy};
+use crate::{dcc, ev, meter_keys, Chargy};
 
 /// Public keys from other files of the same import.
 #[derive(Debug, Clone, Default)]
@@ -119,6 +119,10 @@ fn verify_session(chargy: &Chargy, verifier: &Verifier<'_>, session: &mut Value,
     });
     session["verificationResult"]["dimensions"] =
         dimensions(session, verifier_status, energy, &verifier.devices.conflicts(), ev_result.as_ref());
+    if let Some(policy) = chargy.meter_key_policy() {
+        origin.track("meter-keys");
+        meter_keys::judge(i18n, session, &origin.proofs, policy);
+    }
     if let Some(members) = session.as_object_mut() {
         members.remove("evVerificationResult");
         if let Some(result) = ev_result {

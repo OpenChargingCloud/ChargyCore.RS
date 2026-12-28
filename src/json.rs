@@ -198,6 +198,50 @@ fn check_duplicate_keys(text: &str) -> Result<()> {
     Ok(())
 }
 
+/// The texts of the values in an object or a list, for signatures that cover
+/// the text and not the values. The members of an object come with their names
+/// as they are written, in quotes. `text` must be valid JSON.
+pub(crate) fn raw_children(text: &str) -> Vec<(&str, &str)> {
+    let bytes = text.as_bytes();
+    let mut children = Vec::new();
+    let (mut depth, mut start, mut index, mut key) = (0, 0, 0, "");
+    while index < bytes.len() {
+        match bytes[index] {
+            b'"' => {
+                index += 1;
+                while index < bytes.len() && bytes[index] != b'"' {
+                    index += if bytes[index] == b'\\' { 2 } else { 1 };
+                }
+            }
+            b'{' | b'[' => {
+                depth += 1;
+                if depth == 1 {
+                    start = index + 1;
+                }
+            }
+            b':' if depth == 1 => {
+                key = text[start..index].trim();
+                start = index + 1;
+            }
+            end @ (b',' | b'}' | b']') => {
+                if depth == 1 {
+                    let value = text[start..index].trim();
+                    if !value.is_empty() {
+                        children.push((key, value));
+                    }
+                    start = index + 1;
+                }
+                if end != b',' {
+                    depth -= 1;
+                }
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    children
+}
+
 /// Short access to optional members. A missing member and a member of another
 /// type are both `None`; `null` is not a string, a number or an object.
 pub trait JsonExt {
@@ -316,6 +360,14 @@ mod tests {
         // U+10000 is a surrogate pair and sorts before U+FFFF.
         let value = parse("{\"\u{ffff}\":1,\"\u{10000}\":2,\"b\":[{\"z\":1,\"a\":2}]}").unwrap();
         assert_eq!(canonical(&value), "{\"b\":[{\"a\":2,\"z\":1}],\"\u{10000}\":2,\"\u{ffff}\":1}");
+    }
+
+    #[test]
+    fn texts_of_values() {
+        let text = r#" { "a" : 1.50 , "\u0062":{"x":[1, 2],"y":"},\""}, "c":[ ] } "#;
+        assert_eq!(raw_children(text), [("\"a\"", "1.50"), ("\"\\u0062\"", r#"{"x":[1, 2],"y":"},\""}"#), ("\"c\"", "[ ]")]);
+        assert_eq!(raw_children("[1, [2,3] ,\"é\"]"), [("", "1"), ("", "[2,3]"), ("", "\"é\"")]);
+        assert_eq!(raw_children("[ ]"), []);
     }
 
     #[test]

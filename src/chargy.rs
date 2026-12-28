@@ -16,6 +16,7 @@ use crate::i18n::I18n;
 use crate::import::{read_qr_codes, unpack_archives, unpack_pdfs, Scopes};
 use crate::json::Value;
 use crate::merge;
+use crate::meter_keys::MeterKeyPolicy;
 use crate::model::{push, InputFile, Issue, Level, Record, SessionCryptoResult, SessionVerificationResult};
 use crate::verification::{self, DetachedKeys, ValidationRules};
 use crate::{dcc, live_link};
@@ -51,6 +52,7 @@ pub struct Chargy {
     url_resolver: Option<UrlResolver>,
     ev_public_keys: Vec<DocumentPublicKey>,
     dcc_trust: Option<dcc::TrustPolicy>,
+    meter_key_policy: Option<Arc<MeterKeyPolicy>>,
 }
 
 impl fmt::Debug for Chargy {
@@ -79,6 +81,7 @@ impl Chargy {
             url_resolver: None,
             ev_public_keys: Vec::new(),
             dcc_trust: Some(dcc::TrustPolicy::default()),
+            meter_key_policy: None,
         }
     }
 
@@ -107,6 +110,14 @@ impl Chargy {
         self
     }
 
+    /// Judges whether the keys of the meters are trusted. Fails when the
+    /// policy itself is not valid.
+    pub fn with_meter_key_policy(mut self, policy: MeterKeyPolicy) -> Result<Self> {
+        policy.validate()?;
+        self.meter_key_policy = Some(Arc::new(policy));
+        Ok(self)
+    }
+
     pub fn i18n(&self) -> &I18n {
         &self.i18n
     }
@@ -117,6 +128,10 @@ impl Chargy {
         &self.ev_public_keys
     }
 
+    pub fn meter_key_policy(&self) -> Option<&MeterKeyPolicy> {
+        self.meter_key_policy.as_deref()
+    }
+
     /// Recognizes, unpacks and verifies files that belong together: records,
     /// archives, pictures of QR codes, PDF files and public keys.
     pub fn verify(&self, files: &[InputFile]) -> Outcome {
@@ -124,7 +139,7 @@ impl Chargy {
         let mut scopes = Scopes::new();
         let unpacked = unpack_pdfs(files, &mut scopes);
         let unpacked = read_qr_codes(unpack_archives(unpacked, &mut scopes));
-        let (mut detected, certificates) = detect(&self.i18n, unpacked, &mut scopes);
+        let (mut detected, certificates) = detect(&self.i18n, unpacked, &mut scopes, self.meter_key_policy());
 
         if let Some(resolver) = &self.url_resolver {
             for Detected { outcome, .. } in &mut detected {
