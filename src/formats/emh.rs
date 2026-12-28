@@ -7,7 +7,7 @@
 //! EMH eHZ meters: 320 bytes with ECDSA on secp192r1 and a SHA-256 hash that
 //! is cut to 192 bits.
 
-use super::{all_readings_valid, contexts, verify_readings, Checked, Details, MeterSignature, ReadingContext, Verifier};
+use super::{all_readings_valid, contexts, verify_complete_series, Checked, Details, MeterSignature, ReadingContext, Verifier};
 use crate::bytes::{pad_hex, sha256, SignedBuffer};
 use crate::crypto::Curve;
 use crate::decimal::Decimal;
@@ -19,7 +19,7 @@ use crate::model::{CryptoResult, SessionCryptoResult, SessionOrigin, SessionVeri
 use crate::obis::obis_to_hex;
 
 pub(crate) fn verify(verifier: &Verifier<'_>, session: &mut Value, origin: &mut SessionOrigin) -> SessionCryptoResult {
-    verify_readings(session, origin, |context| verify_reading(verifier, context));
+    verify_complete_series(session, origin, |context| verify_reading(verifier, context));
     SessionCryptoResult::new(all_readings_valid(session).unwrap_or(SessionVerificationResult::UnknownSessionFormat)).with_certainty(1.0)
 }
 
@@ -73,6 +73,10 @@ fn signed_data(context: ReadingContext<'_>, unit: f64, scale: f64) -> Result<(Si
     }
     let timestamp = reading.str_at("timestamp");
     let value = Decimal::from_json(reading.get("value").unwrap_or(&Value::Null))?;
+    let authorized_at = match start.and_then(|a| a.get("timestamp")).filter(|time| !time.is_null()) {
+        Some(time) => time.as_str(),
+        None => timestamp,
+    };
     let mut b = SignedBuffer::new(320);
     let result = CryptoResult::new(VerificationResult::InvalidSignature)
         .with("meterId", b.set_hex(measurement.str_at("energyMeterId").unwrap_or_default(), 0, false)?)
@@ -86,7 +90,7 @@ fn signed_data(context: ReadingContext<'_>, unit: f64, scale: f64) -> Result<(Si
         .with("value", b.set_u64_decimal(&value, 31, true)?)
         .with("logBookIndex", b.set_hex(text("logBookIndex")?, 39, false)?)
         .with("authorizationStart", if binary { b.set_hex(authorization, 41, false)? } else { b.set_text(authorization, 41)? })
-        .with("authorizationStartTimestamp", b.set_timestamp32(start.and_then(|a| a.str_at("timestamp")).or(timestamp), 169, true)?);
+        .with("authorizationStartTimestamp", b.set_timestamp32(authorized_at, 169, true)?);
     Ok((b, result))
 }
 

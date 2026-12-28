@@ -44,6 +44,7 @@ pub mod meter_keys;
 pub mod model;
 pub mod obis;
 pub mod session_checks;
+pub mod session_price;
 pub mod time;
 mod verification;
 pub mod xml;

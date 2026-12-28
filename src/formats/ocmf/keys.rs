@@ -210,7 +210,8 @@ mod tests {
         let spki = format!("302a300506032b6570032100{key}");
         let encodings = |steps: &[&str]| steps.iter().map(|step| step.to_string()).collect::<Vec<_>>();
         let expected = Some(ProfileKey { spki: spki.clone(), verification_hex: key.into(), signature_algorithm: "EdDSA-Ed25519".into() });
-        for (value, steps) in [(key, &[][..]), (&spki, &[]), (key, &["raw", "hex"]), (key, &["hex"]), (&spki, &["SubjectPublicKeyInfo", "DER", "hex"])] {
+        for (value, steps) in [(key, &[][..]), (&spki, &[]), (key, &["raw", "hex"]), (key, &["hex"]),
+                               (&spki, &["SubjectPublicKeyInfo", "DER", "hex"])] {
             assert_eq!(profile_key(value, &encodings(steps), "EdDSA-Ed25519"), expected, "{steps:?}");
         }
         for (value, steps, algorithm) in [

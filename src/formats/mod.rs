@@ -15,6 +15,7 @@ pub(crate) mod alfen;
 pub(crate) mod bsm;
 pub(crate) mod charge_it;
 pub(crate) mod charge_point;
+mod checks;
 pub(crate) mod edl40;
 pub(crate) mod emh;
 pub(crate) mod gdf;
@@ -155,6 +156,12 @@ pub(crate) fn verify_readings(session: &mut Value, origin: &mut SessionOrigin, v
     verify_series(session, origin, |_| true, verify);
 }
 
+/// The same for formats with a start and a stop reading. A series with less
+/// than two readings proves no energy, so its readings get no result.
+pub(crate) fn verify_complete_series(session: &mut Value, origin: &mut SessionOrigin, verify: impl FnMut(ReadingContext<'_>) -> Checked) {
+    verify_series(session, origin, |measurement| measurement.items("values").len() >= 2, verify);
+}
+
 /// As [`verify_readings`], but only for the series that are `relevant`.
 pub(crate) fn verify_series(session: &mut Value, origin: &mut SessionOrigin, relevant: impl Fn(&Value) -> bool,
                             mut verify: impl FnMut(ReadingContext<'_>) -> Checked) {
@@ -235,29 +242,53 @@ impl Verifier<'_> {
                 result.details.insert(to.into(), value.clone());
             }
         }
-        let public_key = match PublicKey::from_hex(signed.curve, &hex) {
-            Ok(public_key) => public_key,
-            Err(e) => return fail(result, VerificationResult::InvalidPublicKey, "Verification_PublicKeyDecodingFailed", Some(e.to_string())),
-        };
-        if !public_key.is_valid() {
-            let reason = "Public key is not a valid point on the selected curve.".to_string();
-            return fail(result, VerificationResult::InvalidPublicKey, "Verification_PublicKeyNotOnCurve", Some(reason));
-        }
-        let parsed = match (signature.str_at("r"), signature.str_at("s")) {
-            (Some(r), Some(s)) => Signature::from_components(r, s),
-            _ => Signature::from_json(signed.curve, signature),
-        };
-        match parsed {
-            Err(e) => fail(result, VerificationResult::InvalidSignature, "Verification_SignatureMalformed", Some(e.to_string())),
-            Ok(signature) if public_key.verify(&signed.hash, &signature) => {
+        match verify_ecdsa(PublicKey::from_hex(signed.curve, &hex), signature, &signed.hash) {
+            Err(rejection) => rejection.of(self.i18n, result),
+            Ok(_) => {
                 result.status = VerificationResult::ValidSignature;
                 let material = SignatureMaterial::new(signed.profile, ecdsa_profile(signed.curve.as_str()),
                                                       &crate::bytes::from_hex(&hex).unwrap_or_default(), signed.message);
                 Checked { result, material: Some(material) }
             }
-            Ok(_) => fail(result, VerificationResult::InvalidSignature, "Verification_SignatureMismatch", None),
         }
     }
+}
+
+/// Why a reading is not valid.
+pub(crate) struct Rejection {
+    pub status: VerificationResult,
+    pub code: &'static str,
+    pub details: Option<String>,
+}
+
+impl Rejection {
+    pub fn new(status: VerificationResult, code: &'static str, details: Option<String>) -> Self {
+        Self { status, code, details }
+    }
+
+    /// Completes the result of the reading.
+    pub fn of(self, i18n: &I18n, mut result: CryptoResult) -> Checked {
+        result.status = self.status;
+        result.errors.push(i18n.error(self.code, self.details));
+        result.into()
+    }
+}
+
+/// Verifies the signature of a hash and returns the key. A wrong key, a
+/// damaged signature and changed data are different findings for a user.
+pub(crate) fn verify_ecdsa(public_key: Result<PublicKey>, signature: &Value, hash: &[u8]) -> std::result::Result<PublicKey, Rejection> {
+    let invalid_key = |code, reason: crate::Error| Rejection::new(VerificationResult::InvalidPublicKey, code, Some(reason.to_string()));
+    let public_key = public_key.map_err(|e| invalid_key("Verification_PublicKeyDecodingFailed", e))?;
+    let curve = public_key.curve();
+    // Only the keys of secp192r1 meters are decoded without looking at the curve.
+    let code = if curve == Curve::Secp192r1 { "Verification_PublicKeyNotOnCurve" } else { "Verification_PublicKeyDecodingFailed" };
+    let public_key = public_key.validated().map_err(|e| invalid_key(code, e))?;
+    let invalid = |code, details| Rejection::new(VerificationResult::InvalidSignature, code, details);
+    let signature = Signature::from_json(curve, signature).map_err(|e| invalid("Verification_SignatureMalformed", Some(e.to_string())))?;
+    if [&signature.r, &signature.s].iter().any(|part| part.bits() > 8 * curve.order_size() as u64) {
+        return Err(invalid("Verification_SignatureMalformed", Some("Integer does not fit the selected curve.".into())));
+    }
+    if public_key.verify(hash, &signature) { Ok(public_key) } else { Err(invalid("Verification_SignatureMismatch", None)) }
 }
 
 /// Builds the description of how a reading was verified, in the JSON shape

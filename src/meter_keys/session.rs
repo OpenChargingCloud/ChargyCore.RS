@@ -106,14 +106,14 @@ pub(super) fn binding_spki(binding: &MeterKeyBinding) -> Option<Vec<u8>> {
     }
 }
 
-struct Material<'a> {
-    documents: Vec<&'a str>,
+pub(crate) struct Material<'a> {
+    pub documents: Vec<&'a str>,
     /// The keys the record names, with their encodings.
     keys: Vec<(&'a str, Vec<String>)>,
 }
 
 /// What was signed. The outcome of an earlier verification is not used.
-fn material(measurements: &[Value]) -> Result<Material<'_>> {
+pub(crate) fn material(measurements: &[Value]) -> Result<Material<'_>> {
     let (mut documents, mut keys, mut known) = (Vec::new(), Vec::new(), HashSet::new());
     for reading in measurements.iter().flat_map(|measurement| measurement.items("values")) {
         let document = reading.get("ocmfDocument").unwrap_or(&Value::Null);

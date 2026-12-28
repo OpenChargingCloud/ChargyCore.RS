@@ -129,7 +129,8 @@ impl Record {
     }
 
     /// The working copy for a verification: readings as plain decimals, all
-    /// other members exactly as in the document.
+    /// other members exactly as in the document. `NaN` marks a reading its
+    /// container did not state. It never has an energy.
     pub(crate) fn verification_copy(&self) -> Result<Self> {
         let mut copy = self.clone();
         let mut failure = Ok(());
@@ -138,6 +139,7 @@ impl Record {
                 Ok(value) => {
                     reading.insert("value".into(), value.into());
                 }
+                Err(_) if reading.get("value").and_then(Value::as_str) == Some("NaN") => {}
                 Err(e) => failure = Err(e),
             });
         }

@@ -7,7 +7,7 @@
 //! The data set of GraphDefined: 320 bytes with ECDSA on secp256r1.
 
 use super::emh::byte_field;
-use super::{all_readings_valid, verify_readings, Checked, Details, MeterSignature, ReadingContext, Verifier};
+use super::{all_readings_valid, verify_complete_series, Checked, Details, MeterSignature, ReadingContext, Verifier};
 use crate::bytes::{is_hex, pad_hex, sha256, SignedBuffer};
 use crate::crypto::Curve;
 use crate::decimal::Decimal;
@@ -17,7 +17,7 @@ use crate::json::{json, text_of, JsonExt, Value};
 use crate::model::{CryptoResult, SessionCryptoResult, SessionOrigin, SessionVerificationResult, VerificationResult};
 
 pub(crate) fn verify(verifier: &Verifier<'_>, session: &mut Value, origin: &mut SessionOrigin) -> SessionCryptoResult {
-    verify_readings(session, origin, |context| verify_reading(verifier, context));
+    verify_complete_series(session, origin, |context| verify_reading(verifier, context));
     SessionCryptoResult::new(all_readings_valid(session).unwrap_or(SessionVerificationResult::UnknownSessionFormat)).with_certainty(0.5)
 }
 
