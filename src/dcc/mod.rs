@@ -6,7 +6,22 @@
 
 //! Digital calibration certificates (DCC) of the energy meters.
 
-use crate::json::Value;
+mod balance;
+mod certificate;
+mod checks;
+mod document;
+mod keys;
+mod profile;
+mod quantity;
+mod schema;
+mod session;
+mod signature;
+mod validation;
+
+use crate::error::{bail, Result};
+use crate::json::{JsonExt, Value};
+pub(crate) use session::verify_session;
+pub use signature::SignaturePolicy;
 
 /// A certificate, as XML or as metrological CBOR.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -15,20 +30,80 @@ pub struct Certificate {
     pub data: Vec<u8>,
 }
 
-/// Which certificates are known and whose signatures are accepted.
-#[derive(Debug, Clone, Default)]
-pub struct TrustPolicy {
-    pub certificates: Vec<Certificate>,
+/// A public key of a calibration laboratory. One of the three notations of the
+/// key is needed.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TrustedKey {
+    pub key_id: Option<String>,
+    pub laboratory_code: Option<String>,
+    /// `p256`, `ed25519`, `ml-dsa-65`, `mldsa65-ecdsa-p256-sha512`...
+    pub algorithm: String,
+    /// The `SubjectPublicKeyInfo`.
+    pub spki_hex: Option<String>,
+    pub public_key_pem: Option<String>,
+    pub raw_public_key_hex: Option<String>,
 }
 
-pub(crate) fn is_certificate_xml(_text: &str) -> bool {
-    false
+/// Which certificates are known and whose signatures are accepted. Without
+/// trusted keys the certificates are checked, but nothing they say is trusted.
+#[derive(Debug, Clone)]
+pub struct TrustPolicy {
+    pub certificates: Vec<Certificate>,
+    pub trusted_keys: Vec<TrustedKey>,
+    pub signature_policy: SignaturePolicy,
+    /// Accept the final version number of the schema next to the release
+    /// candidate it equals.
+    pub allow_final_release_version: bool,
+    pub max_calibration_age_days: Option<f64>,
+    /// The certificate has to name the firmware of the meter.
+    pub require_firmware_match: bool,
+}
+
+impl Default for TrustPolicy {
+    fn default() -> Self {
+        Self {
+            certificates: Vec::new(),
+            trusted_keys: Vec::new(),
+            signature_policy: SignaturePolicy::default(),
+            allow_final_release_version: true,
+            max_calibration_age_days: None,
+            require_firmware_match: false,
+        }
+    }
+}
+
+impl TrustPolicy {
+    /// Reads a policy in its JSON notation.
+    pub fn from_json(policy: &Value) -> Result<Self> {
+        let text = |value: &Value, key: &str| value.str_at(key).map(ToString::to_string);
+        Ok(Self {
+            certificates: policy.items("certificates")
+                .map(|entry| Certificate { name: text(entry, "name"), data: text(entry, "xml").unwrap_or_default().into_bytes() }).collect(),
+            trusted_keys: policy.items("trustedKeys").map(|key| TrustedKey {
+                key_id: text(key, "keyId"),
+                laboratory_code: text(key, "laboratoryCode"),
+                algorithm: text(key, "algorithm").unwrap_or_default(),
+                spki_hex: text(key, "spkiHex"),
+                public_key_pem: text(key, "publicKeyPem"),
+                raw_public_key_hex: text(key, "rawPublicKeyHex"),
+            }).collect(),
+            signature_policy: match policy.str_at("signaturePolicy") {
+                None | Some("RequireAllPresentValid") => SignaturePolicy::RequireAllPresentValid,
+                Some("RequireHybrid") => SignaturePolicy::RequireHybrid,
+                Some("RequirePostQuantum") => SignaturePolicy::RequirePostQuantum,
+                Some(other) => bail!("Unknown signature policy '{other}'"),
+            },
+            allow_final_release_version: policy.bool_at("allowFinalReleaseVersion").unwrap_or(true),
+            max_calibration_age_days: policy.num_at("maxCalibrationAgeDays"),
+            require_firmware_match: policy.bool_at("requireFirmwareMatch").unwrap_or(false),
+        })
+    }
+}
+
+pub(crate) fn is_certificate_xml(text: &str) -> bool {
+    certificate::is_xml(text)
 }
 
 pub(crate) fn is_certificate_mcbor(_data: &[u8]) -> bool {
     false
-}
-
-pub(crate) fn verify_session(_session: &Value, _record: &Value, _trust: &TrustPolicy, _energy_balance: Option<&Value>) -> Option<Value> {
-    None
 }
