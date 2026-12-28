@@ -83,7 +83,7 @@ pub fn preview_endorsement(archive: &[u8], input: &EndorsementInput<'_>) -> Resu
             bail!("Replay this exact evidence package locally before endorsing it as replayed");
         }
         Some(replay) => {
-            let application = input.application.map(|application| ApplicationIdentity::new(application, &replay.implementation)).transpose()?;
+            let application = input.application.map(|value| ApplicationIdentity::new(value, &replay.implementation)).transpose()?;
             let label = |sha256: &str| format!("{}:{sha256}", Digest::Sha256);
             Some(json!({
                 "reproduced": replay.reproduced, "reportMatches": replay.report_matches, "policyMatches": replay.policy_matches,
@@ -204,9 +204,14 @@ pub(crate) fn verify_endorsements(archive: &[u8], endorsers: &[(EndorsementRole,
             position: if after_rounds { serial + stored.position } else { stored.position },
             key_id: envelope.key_id.clone(), signature, algorithm, claim: envelope.endorsement.clone(),
             report: stored.report.as_deref().map(|report| read_stored_report(report, &read_report)).transpose()?,
-            covering_timestamps: if after_rounds { Vec::new() } else { later(&mut archive.serial.timestamps.iter().map(|stamp| stamp.position)) },
-            covering_time_rounds: if after_rounds { later(&mut archive.rounds.iter().map(|round| round.position)) }
-                                  else { (0..archive.rounds.len()).collect() },
+            covering_timestamps: match after_rounds {
+                true => Vec::new(),
+                false => later(&mut archive.serial.timestamps.iter().map(|stamp| stamp.position)),
+            },
+            covering_time_rounds: match after_rounds {
+                true => later(&mut archive.rounds.iter().map(|round| round.position)),
+                false => (0..archive.rounds.len()).collect(),
+            },
         })
     }).collect()
 }
@@ -262,8 +267,8 @@ mod tests {
 
         let other = ReplayRecord { package_sha512: "0".repeat(128), ..replay.clone() };
         assert!(preview_endorsement(&package, &EndorsementInput { replay: Some(&other), ..replayed.clone() }).is_err());
-        let check = ApplicationCheck { result: ApplicationCheckResult::UnknownRelease, release: None, reference_uri: "https://example.org/r",
-                                       reference_document: b"" };
+        let check = ApplicationCheck { result: ApplicationCheckResult::UnknownRelease, release: None,
+                                       reference_uri: "https://example.org/r", reference_document: b"" };
         // The package does not name an application.
         assert!(preview_endorsement(&package, &EndorsementInput { application_check: Some(check), ..replayed }).is_err());
     }
@@ -299,7 +304,8 @@ mod tests {
             append_time_round(archive, &request, vec![request.sign(2000, 1, &key(4)).unwrap()]).unwrap()
         };
         let archive = endorse(&package, 5);
-        let archive = append_timestamp(&archive, &timestamp_request(&archive, Digest::Sha384).unwrap().sign(1000, &key(4)).unwrap()).unwrap();
+        let archive = append_timestamp(&archive,
+                                       &timestamp_request(&archive, Digest::Sha384).unwrap().sign(1000, &key(4)).unwrap()).unwrap();
         let archive = round(&endorse(&archive, 6));
         let archive = round(&endorse(&archive, 7));
         let covered: Vec<_> = verify(&archive, &[]).unwrap().into_iter()

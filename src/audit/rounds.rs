@@ -18,7 +18,7 @@ use crate::json::{self, json, JsonExt, Value};
 use crate::model::text_enum;
 
 use super::endorsement::Package;
-use super::fields::{count, instant, is_instant, is_lower_hex};
+use super::fields::{count, exact, instant, is_instant, is_lower_hex};
 use super::log::{slots, Log, Slot};
 use super::timestamps::{check_hash, TimestampArchive, MAX_TOKEN_SIZE};
 use super::{archive, cose, from_cbor, to_cbor, Digest};
@@ -102,6 +102,20 @@ pub struct TimeRoundRequest {
 }
 
 impl TimeRoundRequest {
+    pub fn from_json(json: &Value) -> Result<Self> {
+        let json = exact(Some(json), &["hash", "baseDigest", "previousDigests", "targets"], "time round request")?;
+        let read = || {
+            let list = |key: &str| json[key].as_array();
+            Some(Self {
+                hash: json["hash"].as_str()?.parse().ok()?,
+                base_digest: json["baseDigest"].as_str()?.into(),
+                previous_digests: list("previousDigests")?.iter().map(|digest| digest.as_str().map(String::from)).collect::<Option<_>>()?,
+                targets: list("targets")?.iter().map(TimeTarget::from_json).collect::<Option<_>>()?,
+            })
+        };
+        read().ok_or_else(|| Error::new("Invalid time round request"))
+    }
+
     pub fn to_json(&self) -> Value {
         json!({ "hash": self.hash.as_str(), "baseDigest": self.base_digest, "previousDigests": self.previous_digests,
                 "targets": self.targets.iter().map(TimeTarget::to_json).collect::<Vec<_>>() })
@@ -117,7 +131,8 @@ impl TimeRoundRequest {
 
     fn to_payload(&self, issued_at: i64, uncertainty_ms: i64) -> Result<Vec<u8>> {
         // The two sums cannot overflow, as `&&` checks the operands first.
-        if !(is_instant(issued_at) && is_instant(uncertainty_ms) && is_instant(issued_at - uncertainty_ms) && is_instant(issued_at + uncertainty_ms)) {
+        if !(is_instant(issued_at) && is_instant(uncertainty_ms) && is_instant(issued_at - uncertainty_ms)
+             && is_instant(issued_at + uncertainty_ms)) {
             bail!("Invalid time interval");
         }
         to_cbor(&json!({ "@context": CONTEXT, "hash": self.hash.as_str(), "digest": check_hash(self.hash)?.hex(&self.to_bytes()),
@@ -217,13 +232,13 @@ impl TimeArchive {
             return Err(invalid());
         }
         let round = json::parse(std::str::from_utf8(raw).map_err(|_| invalid())?)?;
-        let targets: Option<Vec<_>> = round["request"].arr_at("targets").and_then(|targets| targets.iter().map(TimeTarget::from_json).collect());
-        let hash = round["request"].str_at("hash").and_then(|hash| hash.parse().ok()).ok_or_else(invalid)?;
+        let claimed = TimeRoundRequest::from_json(&round["request"])?;
         let tokens: Option<Vec<_>> = round.items("tokens").map(|token| {
             let hex = token.str_at("hex").filter(|hex| hex.len() <= 2 * MAX_TOKEN_SIZE)?;
-            Some(TimeToken { format: token.str_at("format")?.parse().ok()?, key_id: token.str_at("keyId")?.into(), bytes: from_hex(hex).ok()? })
+            Some(TimeToken { format: token.str_at("format")?.parse().ok()?, key_id: token.str_at("keyId")?.into(),
+                             bytes: from_hex(hex).ok()? })
         }).collect();
-        let request = self.request(&targets.ok_or_else(invalid)?, hash)?;
+        let request = self.request(&claimed.targets, claimed.hash)?;
         // Whatever the parser above tolerated makes a difference here.
         if self.push(request, tokens.ok_or_else(invalid)?)? != raw {
             bail!("Time round does not bind the full archive");
@@ -240,7 +255,8 @@ impl TimeArchive {
         }
         let raw = json::canonical(&json!({
             "request": request.to_json(),
-            "tokens": tokens.iter().map(|token| json!({ "format": token.format.as_str(), "keyId": token.key_id, "hex": to_hex(&token.bytes) }))
+            "tokens": tokens.iter().map(|token| json!({ "format": token.format.as_str(), "keyId": token.key_id,
+                                                        "hex": to_hex(&token.bytes) }))
                 .collect::<Vec<_>>(),
         })).into_bytes();
         if raw.len() > MAX_ROUND_SIZE {
@@ -323,7 +339,8 @@ mod tests {
         let package = package();
         let base = append_timestamp(&package, &timestamp_request(&package, Digest::Sha384).unwrap().sign(1, &key(4)).unwrap()).unwrap();
         let first = round(&base, 1000);
-        let envelope = cose::sign(&Endorsement::new(&acknowledged(&package)).unwrap().to_bytes().unwrap(), &key(6), ENDORSEMENT_CONTENT_TYPE).unwrap();
+        let envelope = cose::sign(&Endorsement::new(&acknowledged(&package)).unwrap().to_bytes().unwrap(), &key(6),
+                                  ENDORSEMENT_CONTENT_TYPE).unwrap();
         let endorsed = append_endorsement(&first, &envelope, None).unwrap();
         assert!(append_endorsement(&endorsed, &envelope, None).is_err(), "repeated");
         let second = round(&endorsed, 2000);

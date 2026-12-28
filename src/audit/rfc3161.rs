@@ -62,8 +62,8 @@ pub fn rfc3161_request(data: &[u8], hash: Digest) -> Result<Vec<u8>> {
     let imprint = hash.hash(data);
     // All lengths of this fixed profile fit into one byte.
     let length = imprint.len() as u8;
-    Ok([&[SEQUENCE, length + 25, INTEGER, 1, 1, SEQUENCE, length + 17, SEQUENCE, 13, 6, 9, 0x60, 0x86, 0x48, 1, 0x65, 3, 4, 2, last_arc, 5, 0,
-          OCTET_STRING, length][..], &imprint, &[BOOLEAN, 1, 0xff]].concat())
+    Ok([&[SEQUENCE, length + 25, INTEGER, 1, 1, SEQUENCE, length + 17, SEQUENCE, 13, 6, 9, 0x60, 0x86, 0x48, 1, 0x65, 3, 4, 2, last_arc,
+          5, 0, OCTET_STRING, length][..], &imprint, &[BOOLEAN, 1, 0xff]].concat())
 }
 
 /// Unix milliseconds and the nanoseconds of the millisecond that has begun.
@@ -139,8 +139,8 @@ impl TsaCertificate {
         let key_info = body.take_whole(SEQUENCE)?;
         check_extensions(body.only(CONTEXT_3)?.only_sequence()?)?;
         let (key, key_bits) = public_key(key_info)?;
-        Ok(Self { der: der.to_vec(), issuer: issuer.to_vec(), serial: serial.to_vec(), subject: subject.to_vec(), key_info: key_info.to_vec(),
-                  key_bits: key_bits.to_vec(), key, valid_from, valid_until })
+        Ok(Self { der: der.to_vec(), issuer: issuer.to_vec(), serial: serial.to_vec(), subject: subject.to_vec(),
+                  key_info: key_info.to_vec(), key_bits: key_bits.to_vec(), key, valid_from, valid_until })
     }
 
     /// SHA-256 of the public key with its algorithm, hexadecimal.

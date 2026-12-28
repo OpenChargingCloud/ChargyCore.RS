@@ -60,7 +60,8 @@ pub fn encode(entries: &Entries) -> Result<Vec<u8>> {
         out.extend([b"PK\x03\x04", &common[..], path.as_bytes()].concat());
         out.extend(data);
     }
-    let trailer = [b"PK\x05\x06\0\0\0\0", &u16(entries.len())[..], &u16(entries.len()), &u32(directory.len()), &u32(out.len()), &[0, 0]].concat();
+    let trailer = [b"PK\x05\x06\0\0\0\0", &u16(entries.len())[..], &u16(entries.len()), &u32(directory.len()), &u32(out.len()),
+                   &[0, 0]].concat();
     out.extend(directory);
     out.extend(trailer);
     Ok(out)

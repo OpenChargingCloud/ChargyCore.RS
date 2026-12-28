@@ -49,9 +49,9 @@ pub struct TimeAuthority {
 text_enum! {
     /// Why a time round has its status.
     RoundReason {
-        QuorumMet = "QUORUM_MET", TimeConflict = "TIME_CONFLICT", ExcessiveUncertainty = "EXCESSIVE_UNCERTAINTY", FutureTime = "FUTURE_TIME",
-        NotYetSettled = "NOT_YET_SETTLED", InsufficientHolders = "INSUFFICIENT_HOLDERS", ProtectionGap = "PROTECTION_GAP",
-        IncompleteHistory = "INCOMPLETE_HISTORY", RoundOrder = "ROUND_ORDER",
+        QuorumMet = "QUORUM_MET", TimeConflict = "TIME_CONFLICT", ExcessiveUncertainty = "EXCESSIVE_UNCERTAINTY",
+        FutureTime = "FUTURE_TIME", NotYetSettled = "NOT_YET_SETTLED", InsufficientHolders = "INSUFFICIENT_HOLDERS",
+        ProtectionGap = "PROTECTION_GAP", IncompleteHistory = "INCOMPLETE_HISTORY", RoundOrder = "ROUND_ORDER",
     }
 }
 
@@ -77,13 +77,15 @@ impl Vote<'_> {
         let hashes = status(hash);
         // The authority signs a SHA-256 digest whatever it was asked for.
         let cms = (self.token.format == TokenFormat::Rfc3161).then(|| status(Digest::Sha256));
-        let algorithms: Vec<_> = [earliest.algorithm, protected.algorithm].into_iter().chain(hashes).chain(cms.into_iter().flatten()).collect();
+        let algorithms: Vec<_> = [earliest.algorithm, protected.algorithm].into_iter().chain(hashes)
+            .chain(cms.into_iter().flatten()).collect();
         let status = Preservation::of(&algorithms, &[earliest.key, protected.key]);
         let cms = |i: usize| cms.map(|cms: [AlgorithmStatus; 2]| cms[i].as_str());
         let json = json!({
             "keyId": self.token.key_id, "holder": self.holder, "format": self.token.format.as_str(),
-            "tokenSha512": Digest::Sha512.hex(&self.token.bytes), "issuedAt": self.time.issued_at, "uncertaintyMs": self.time.uncertainty_ms,
-            "algorithm": self.time.algorithm, "serial": self.time.serial, "earliest": earliest.to_json(), "protectedUntil": protected.to_json(),
+            "tokenSha512": Digest::Sha512.hex(&self.token.bytes), "issuedAt": self.time.issued_at,
+            "uncertaintyMs": self.time.uncertainty_ms, "algorithm": self.time.algorithm, "serial": self.time.serial,
+            "earliest": earliest.to_json(), "protectedUntil": protected.to_json(),
             "hashAtIssue": hashes[0].as_str(), "hashAtHandover": hashes[1].as_str(), "cmsHashAtIssue": cms(0), "cmsHashAtHandover": cms(1),
             "status": status.as_str(),
         });
@@ -146,7 +148,8 @@ fn assess_round(round: &TimeRound, raw: &[u8], votes: &[Vote<'_>], timeline: &Po
     };
     let targets = round.request.targets.clone();
     let json = json!({
-        "hash": hash.as_str(), "targets": targets.iter().map(TimeTarget::to_json).collect::<Vec<_>>(), "roundSha512": Digest::Sha512.hex(raw),
+        "hash": hash.as_str(), "targets": targets.iter().map(TimeTarget::to_json).collect::<Vec<_>>(),
+        "roundSha512": Digest::Sha512.hex(raw),
         "votes": votes.iter().map(|vote| vote.json.clone()).collect::<Vec<_>>(), "holders": eligible_holders,
         "lower": lower, "upper": upper, "status": status.as_str(), "reason": reason.as_str(),
     });
@@ -175,7 +178,8 @@ fn check_authorities<'a>(quorum: &'a TimeQuorum, time_keys: &'a [CoseKey], produ
             bail!("Invalid or ambiguous time authority");
         }
         let public_key = match (&authority.rfc3161, keys.get(&authority.key_id)) {
-            (Some((certificate, policy)), None) if !policy.is_empty() && certificate.key_id() == authority.key_id => certificate.key_bytes().to_vec(),
+            (Some((certificate, policy)), None) if !policy.is_empty()
+                && certificate.key_id() == authority.key_id => certificate.key_bytes().to_vec(),
             (Some(_), _) => bail!("Invalid TSA certificate pin"),
             (None, Some(key)) => key.public_key_bytes()?,
             (None, None) => bail!("Missing pinned COSE time key"),
@@ -381,11 +385,14 @@ mod tests {
         assert_eq!(request.to_bytes(), include_bytes!("../../tests/fixtures/time/request.json"));
         let token = include_bytes!("../../tests/fixtures/time/response.tsr").to_vec();
         let at = certificate.verify(&token, &request.to_bytes(), POLICY).unwrap().time.issued_at;
-        let tokens = vec![TimeToken { format: TokenFormat::Rfc3161, key_id: key_id.clone(), bytes: token }, request.sign(at, 1, &key(4)).unwrap()];
+        let tokens = vec![TimeToken { format: TokenFormat::Rfc3161, key_id: key_id.clone(), bytes: token },
+                          request.sign(at, 1, &key(4)).unwrap()];
         let archive = TimeArchive::read(&append_time_round(&package, &request, tokens).unwrap()).unwrap();
         let mut quorum = quorum(2);
-        quorum.authorities.push(TimeAuthority { key_id: key_id.clone(), holder: "TSA".into(), rfc3161: Some((certificate, POLICY.into())) });
-        let timeline = timeline(json!([{ "keyId": key_id, "validFrom": 0, "validUntil": year(2060), "revokedFrom": null, "checkedThrough": year(2050) }]));
+        quorum.authorities.push(TimeAuthority { key_id: key_id.clone(), holder: "TSA".into(),
+                                                rfc3161: Some((certificate, POLICY.into())) });
+        let timeline = timeline(json!([{ "keyId": key_id, "validFrom": 0, "validUntil": year(2060), "revokedFrom": null,
+                                         "checkedThrough": year(2050) }]));
         let evidence = verify_time_rounds(&archive, &timeline, &quorum, &[4, 5, 6].map(public), &[&public(3)], year(2029)).unwrap();
         assert_eq!((evidence.rounds[0].upper, &evidence.rounds[0].json["holders"]), (at + 501, &json!(["A", "TSA"])));
         assert_eq!(evidence.rounds[0].json["votes"][0]["cmsHashAtIssue"], "acceptable");
@@ -399,7 +406,8 @@ mod tests {
         let replay = json!({ "signatures": [row], "measurements": [] });
         let evidence = |targets: Vec<TimeTarget>| {
             let json = json!({ "roundSha512": "" });
-            let round = AssessedRound { targets, lower: 40, upper: 50, status: Preservation::Preserved, reason: RoundReason::QuorumMet, json };
+            let round = AssessedRound { targets, lower: 40, upper: 50, status: Preservation::Preserved, reason: RoundReason::QuorumMet,
+                                        json };
             TimeEvidence { policy: Value::Null, rounds: vec![round] }
         };
         let targets = time_targets(&replay).unwrap();

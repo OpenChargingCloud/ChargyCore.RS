@@ -198,7 +198,8 @@ fn artifact(value: &Value) -> Result<(String, Value)> {
         bail!("artifact.path must be a relative path with forward slashes and without empty, '.' or '..' segments");
     }
     let Some(bytes) = count(value.get("bytes")) else { bail!("artifact.bytes must be a non-negative safe integer") };
-    let artifact = json!({ "path": path, "bytes": bytes, "sha256": hash(Digest::Sha256, "sha256")?, "sha512": hash(Digest::Sha512, "sha512")? });
+    let artifact = json!({ "path": path, "bytes": bytes, "sha256": hash(Digest::Sha256, "sha256")?,
+                           "sha512": hash(Digest::Sha512, "sha512")? });
     Ok((path.into(), artifact))
 }
 
@@ -286,7 +287,8 @@ mod tests {
         release["artifacts"] = files();
         let identity = ApplicationIdentity::new(&input(), &core()).unwrap();
         assert!(identity.matches(&ApplicationRelease::new(&release).unwrap()));
-        for (pointer, value) in [("/version", json!("2.1")), ("/commit", Value::Null), ("/artifacts/0/bytes", json!(1)), ("/artifacts", json!([]))] {
+        for (pointer, value) in [("/version", json!("2.1")), ("/commit", Value::Null), ("/artifacts/0/bytes", json!(1)),
+                                 ("/artifacts", json!([]))] {
             let mut other = release.clone();
             *other.pointer_mut(pointer).unwrap() = value;
             assert!(!identity.matches(&ApplicationRelease::new(&other).unwrap()), "{pointer}");

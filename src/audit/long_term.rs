@@ -99,7 +99,8 @@ impl LongTermReport {
 /// keys of the reader. It must fail when the package is signed by someone else.
 // Becomes public together with the evidence package, which provides `replay`.
 #[allow(dead_code)]
-pub(crate) fn verify_long_term(bytes: &[u8], options: &LongTermOptions, replay: impl FnOnce(&[u8]) -> Result<Replay>) -> Result<LongTermReport> {
+pub(crate) fn verify_long_term(bytes: &[u8], options: &LongTermOptions,
+                               replay: impl FnOnce(&[u8]) -> Result<Replay>) -> Result<LongTermReport> {
     let now = options.evaluated_at;
     if !is_instant(now) || bytes.len() > MAX_DECOMPRESSED_BYTES {
         bail!("Invalid evaluation time or archive size");
@@ -147,7 +148,8 @@ pub(crate) fn verify_long_term(bytes: &[u8], options: &LongTermOptions, replay: 
         let algorithm = key.algorithm.ok_or_else(|| Error::new("An explicit COSE signature algorithm is required"))?.name();
         let key_id = cose::key_id(key)?;
         let assess = |at| timeline.assess(algorithm, Some(&key_id), at, None).to_json();
-        Ok(json!({ "algorithm": algorithm, "keyId": key_id, "signature": "valid", "atEvaluation": assess(now), "atProof": proven.map(assess) }))
+        Ok(json!({ "algorithm": algorithm, "keyId": key_id, "signature": "valid", "atEvaluation": assess(now),
+                   "atProof": proven.map(assess) }))
     };
     let manifest = options.manifest_key.as_ref().map(signer).transpose()?;
     let report_signature = options.report_key.as_ref().map(signer).transpose()?;
@@ -167,7 +169,8 @@ pub(crate) fn verify_long_term(bytes: &[u8], options: &LongTermOptions, replay: 
         (.., None) => 4,
     };
     let mut report = json!({
-        "@context": format!("{CONTEXT}v{version}"), "evaluatedAt": now, "archiveSha512": archive_sha512, "packageSha512": Digest::Sha512.hex(package),
+        "@context": format!("{CONTEXT}v{version}"), "evaluatedAt": now, "archiveSha512": archive_sha512,
+        "packageSha512": Digest::Sha512.hex(package),
         "policy": timeline.as_json(), "policySha256": sha256(timeline.as_json()),
         "originalReportSha256": sha256(&replay.original_report), "replayReportSha256": sha256(&replay.actual_report),
         "reproduced": replay.reproduced, "reportMatches": replay.report_matches, "policyMatches": replay.policy_matches,
@@ -210,7 +213,8 @@ fn check_clocks(archive: &TimeArchive, options: &LongTermOptions) -> Result<()> 
             bail!("Ambiguous or non-independent time authority");
         }
     }
-    for (certificate, _) in options.quorum.iter().flat_map(|quorum| &quorum.authorities).filter_map(|authority| authority.rfc3161.as_ref()) {
+    let authorities = options.quorum.iter().flat_map(|quorum| &quorum.authorities);
+    for (certificate, _) in authorities.filter_map(|authority| authority.rfc3161.as_ref()) {
         if has_signed(&certificate.cose_key()?)? {
             bail!("Ambiguous or non-independent time authority");
         }
@@ -290,8 +294,9 @@ fn assess_measurements(report: &Value, timeline: &PolicyTimeline, now: i64, proo
                     }
                     Some(measured) if measured.is_invalid() => HistoricalStatus::Rejected,
                     _ if history.is_some() && at_proof.as_ref().is_some_and(|proof| proof.is_invalid()) => HistoricalStatus::Rejected,
-                    Some(measured) if covered && dimensions.str_at("keyTrust") == Some("verified") && document.str_at("status") == Some("verified")
-                        && measured.is_flawless() && at_proof.as_ref().is_some_and(|proof| proof.is_flawless()) => HistoricalStatus::Supported,
+                    Some(measured) if covered && dimensions.str_at("keyTrust") == Some("verified")
+                        && document.str_at("status") == Some("verified") && measured.is_flawless()
+                        && at_proof.as_ref().is_some_and(|proof| proof.is_flawless()) => HistoricalStatus::Supported,
                     _ => HistoricalStatus::Unproven,
                 };
                 if let (Some(history), HistoricalStatus::Supported) = (history, status) {
@@ -323,5 +328,154 @@ fn published_status(history: &SignatureHistory<'_>, session: usize, sources: &[&
         HistoricalStatus::Unproven
     } else {
         HistoricalStatus::Supported
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audit::endorsements::{add_endorsement, create_endorsement, EndorsementInput};
+    use crate::audit::quorum::TimeAuthority;
+    use crate::audit::testing::{key, package, public, timeline, year};
+    use crate::audit::{append_time_round, append_timestamp, time_round_request, timestamp_request, EndorsementRole};
+
+    fn stamp(archive: &[u8], hash: Digest, at: i64) -> Vec<u8> {
+        append_timestamp(archive, &timestamp_request(archive, hash).unwrap().sign(at, &key(4)).unwrap()).unwrap()
+    }
+
+    fn options(now: i64) -> LongTermOptions {
+        LongTermOptions {
+            evaluated_at: now, policy: timeline(json!([])).as_json().clone(), time_keys: vec![public(4)], manifest_key: Some(public(3)),
+            ..LongTermOptions::default()
+        }
+    }
+
+    fn with_quorum(now: i64) -> LongTermOptions {
+        let authorities = [(4, "A"), (5, "B")].map(|(byte, holder)| {
+            TimeAuthority { key_id: cose::key_id(&key(byte)).unwrap(), holder: holder.into(), rfc3161: None }
+        });
+        LongTermOptions {
+            time_keys: vec![public(4), public(5)], history: Some(json!({ "bindings": [] })),
+            quorum: Some(TimeQuorum { required: 2, max_uncertainty_ms: 1000, authorities: authorities.into() }), ..options(now)
+        }
+    }
+
+    /// A report with one OCMF reading of the given time.
+    fn report(timestamp: &str, revoked_from: Option<i64>) -> Value {
+        json!({ "sessions": [{
+            "dimensions": { "keyTrust": "verified", "keyEvidence": { "association": "historical-attestation", "documents": [{
+            "documentSha256": "d", "status": "verified", "measurementTimes": [year(2026)],
+            "sources": [{ "spkiSha256": cose::key_id(&key(6)).unwrap(), "revokedFrom": revoked_from, "commitId": "c" }] }] } },
+            "measurements": [{ "readings": [
+                { "timestamp": timestamp, "ocmf": { "documentSha256": "d", "signatureAlgorithm": "ES384" } },
+                    { "timestamp": timestamp, "ocmf": null }] }],
+        }] })
+    }
+
+    fn verify_with(archive: &[u8], options: &LongTermOptions, report: &Value) -> Result<LongTermReport> {
+        verify_long_term(archive, options, |bytes| {
+            assert_eq!(bytes, package());
+            Ok(Replay { original_report: report.clone(), actual_report: report.clone(), reproduced: true, report_matches: true,
+                        policy_matches: true, record: Record::default() })
+        })
+    }
+
+    fn verify(archive: &[u8], options: &LongTermOptions) -> Result<LongTermReport> {
+        verify_with(archive, options, &json!({ "sessions": [] }))
+    }
+
+    #[test]
+    fn renewals_keep_an_archive_provable() {
+        let preservation = |archive: &[u8], now| verify(archive, &options(now)).unwrap().as_json()["preservation"].clone();
+        let first = stamp(&package(), Digest::Sha384, year(2027));
+        assert_eq!(preservation(&package(), year(2028)), "unproven");
+        assert_eq!(preservation(&first, year(2028)), "preserved");
+        assert_eq!(preservation(&first, year(2031)), "renewalRequired");
+        assert_eq!(preservation(&first, year(2036)), "broken");
+        let renewed = stamp(&first, Digest::Sha512, year(2029));
+        let report = verify(&renewed, &options(year(2029) + 1)).unwrap();
+        assert_eq!((&report.as_json()["firstProvenAt"], report.as_json()["timestamps"].as_array().unwrap().len()), (&json!(year(2027)), 2));
+        assert!(report.as_json()["@context"].as_str().unwrap().ends_with("/v1"));
+
+        assert!(verify(&first, &options(year(2026))).is_err(), "stamp from the future");
+        assert!(verify(&first, &LongTermOptions { time_keys: vec![public(5)], ..options(year(2028)) }).is_err());
+        assert!(verify(&first, &LongTermOptions { time_keys: vec![public(4), public(3)], ..options(year(2028)) }).is_err());
+        let head = Some(Digest::Sha512.hex(&renewed));
+        assert!(verify(&renewed, &LongTermOptions { expected_archive_sha512: head.clone(), ..options(year(2031)) }).is_ok());
+        assert!(verify(&first, &LongTermOptions { expected_archive_sha512: head, ..options(year(2031)) }).is_err(), "rollback");
+    }
+
+    #[test]
+    fn unsigned_packages_need_a_quorum() {
+        let unsigned = |options| LongTermOptions { manifest_key: None, allow_unsigned: true, ..options };
+        assert!(verify(&package(), &unsigned(options(year(2028)))).is_err());
+        assert!(verify(&package(), &LongTermOptions { allow_unsigned: false, ..unsigned(with_quorum(year(2028))) }).is_err());
+        assert!(verify(&package(), &LongTermOptions { history: None, ..with_quorum(year(2028)) }).is_err());
+        let report = verify(&package(), &unsigned(with_quorum(year(2028)))).unwrap();
+        assert_eq!((&report.as_json()["manifest"], &report.as_json()["preservation"]), (&Value::Null, &json!("unproven")));
+        assert!(report.as_json()["@context"].as_str().unwrap().ends_with("/v4"));
+    }
+
+    #[test]
+    fn rounds_take_over_from_serial_time_stamps() {
+        let t = year(2027);
+        let round = |at| {
+            let archive = stamp(&package(), Digest::Sha384, t);
+            let request = time_round_request(&archive, &[], Digest::Sha384).unwrap();
+            let tokens = [4, 5].map(|byte| request.sign(at, 1, &key(byte)).unwrap()).into();
+            verify(&append_time_round(&archive, &request, tokens).unwrap(), &with_quorum(year(2028))).unwrap()
+        };
+        let report = round(t + 20);
+        assert_eq!((&report.as_json()["firstProvenAt"], &report.as_json()["timestamps"][0]["protectedUntil"]["at"]),
+                   (&json!(t + 21), &json!(t + 21)));
+        assert_eq!(report.as_json()["timeDecisions"][1]["reason"], "CONTINUOUS");
+        assert_eq!(round(t + 1).as_json()["preservation"], "broken");
+    }
+
+    #[test]
+    fn nobody_is_the_clock_for_an_own_endorsement() {
+        let input = EndorsementInput { role: EndorsementRole::Officer, replay: None, application: None, application_check: None,
+                                       authority: None,
+                                       reference: None, claimed_at: None };
+        let mut endorsement = create_endorsement(&package(), &input, &key(4)).unwrap();
+        assert!(verify(&add_endorsement(&package(), &endorsement, None).unwrap(), &options(year(2028))).is_err());
+        // A forged endorsement in the name of the authority must not disable it.
+        *endorsement.last_mut().unwrap() ^= 1;
+        assert!(verify(&add_endorsement(&package(), &endorsement, None).unwrap(), &options(year(2028))).is_ok());
+    }
+
+    #[test]
+    fn readings_are_judged_at_the_time_of_the_measurement() {
+        let archive = stamp(&package(), Digest::Sha384, year(2027));
+        let status = |archive: &[u8], timestamp, revoked_from| {
+            let report = verify_with(archive, &options(year(2036)), &report(timestamp, revoked_from)).unwrap();
+            assert_eq!(report.as_json()["unassessedReadings"], 1);
+            report.as_json()["measurements"][0]["historicalStatus"].clone()
+        };
+        let renewed = {
+            let archive = stamp(&archive, Digest::Sha384, year(2036));
+            // The renewal came too late, therefore nothing is proven.
+            assert_eq!(status(&archive, "2026-01-01T00:00:00Z", None), "unproven");
+            archive
+        };
+        assert_eq!(status(&renewed, "2026-01-01T00:00:00Z", Some(year(2026))), "rejected");
+        assert_eq!(status(&renewed, "2037-01-01T00:00:00Z", None), "chronologyConflict");
+        let status = |timestamp| {
+            let report = verify_with(&archive, &options(year(2028)), &report(timestamp, None)).unwrap();
+            report.as_json()["measurements"][0]["historicalStatus"].clone()
+        };
+        assert_eq!(status("2026-01-01T00:00:00Z"), "supported");
+        assert_eq!(status("2026-01-02T00:00:00Z"), "unproven", "not covered by the evidence");
+        assert_eq!(status("2027-06-01T00:00:00Z"), "chronologyConflict");
+    }
+
+    #[test]
+    fn signed_reports_are_compared_completely() {
+        let now = year(2028);
+        let report = verify(&stamp(&package(), Digest::Sha384, year(2027)), &options(now)).unwrap();
+        let signed = report.sign(&key(6)).unwrap();
+        assert!(report.is_signed_by(&signed, &public(6)));
+        assert!(!report.is_signed_by(&signed, &public(5)));
+        assert!(!verify(&package(), &options(now)).unwrap().is_signed_by(&signed, &public(6)));
     }
 }

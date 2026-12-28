@@ -190,9 +190,10 @@ impl<'a> SignatureHistory<'a> {
     }
 
     fn add_session(&mut self, index: usize, session: Session<'_>) {
-        let Some(material) = session.origin.signature.as_ref().filter(|_| session.status() == SessionVerificationResult::ValidSignature) else {
+        let Some(material) = &session.origin.signature else { return };
+        if session.status() != SessionVerificationResult::ValidSignature {
             return;
-        };
+        }
         let scope = signed_session_scope(session);
         self.add(&Claim {
             session: index, path: "/signature".into(), role: "stationSession", subject: scope.as_ref().map(|scope| &scope.0[..]),
@@ -210,7 +211,8 @@ impl<'a> SignatureHistory<'a> {
                 }
                 let scope = session.origin.reading_scopes.get(&(m, r));
                 let at = signed_time(reading.json.str_at("timestamp"));
-                let same = scope.is_none_or(|scope| Some(&scope.subject[..]) == measurement.meter_id() && scope.at.is_none_or(|t| Some(t) == at));
+                let same = scope.is_none_or(|scope| Some(&scope.subject[..]) == measurement.meter_id()
+                                            && scope.at.is_none_or(|t| Some(t) == at));
                 self.assessed_readings += 1;
                 self.add(&Claim {
                     session: index, path: format!("/measurements/{m}/values/{r}"), role: "meter",
@@ -247,8 +249,10 @@ impl<'a> SignatureHistory<'a> {
             for (i, publication) in row.items("publications").enumerate() {
                 let replay = session.origin.checkpoints.get(&(check, i));
                 let (mut eligible, mut possible) = (BTreeSet::new(), BTreeSet::new());
-                let candidates: Vec<_> = replay.map(|replay| replay.candidates()).unwrap_or_default().iter().enumerate().map(|(j, candidate)| {
-                    let assessments = self.assess(&candidate.algorithm, Some(&candidate.key_id), Some(candidate.signed_at), candidate.revoked_from);
+                let candidates = replay.map(|replay| replay.candidates()).unwrap_or_default();
+                let candidates: Vec<_> = candidates.iter().enumerate().map(|(j, candidate)| {
+                    let assessments = self.assess(&candidate.algorithm, Some(&candidate.key_id), Some(candidate.signed_at),
+                                                  candidate.revoked_from);
                     let status = assessments.status();
                     if status == HistoricalStatus::Supported {
                         eligible.insert(j);
@@ -308,4 +312,163 @@ fn signed_session_scope(session: Session<'_>) -> Option<(String, i64)> {
         Some(_) => original.items("energy").chain(original.items("parking")).any(|item| is_end(item.get("end_time_utc"))),
     };
     (confirmed && session.evse_id() == Some(&subject)).then_some((subject, at))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::audit::testing::{key, timeline, year};
+    use crate::audit::key_id;
+    use crate::bytes::to_base64;
+    use crate::model::{CheckpointCandidate, CheckpointQuorum, CheckpointReplay, ReceiptScope, SignedScope};
+
+    fn material(profile: &str) -> SignatureMaterial {
+        SignatureMaterial { profile: profile.into(), algorithm: "ES384".into(), key_id: key_id(&key(6)).unwrap(),
+                            payload_sha256: "0".repeat(64) }
+    }
+
+    fn bindings(profile: &str, role: &str, subject: &str) -> Value {
+        json!({ "bindings": [{ "profile": profile, "role": role, "subject": subject, "keyId": material("").key_id, "validFrom": year(2020),
+                               "validUntil": year(2026) }] })
+    }
+
+    /// Evaluated in 2036, when ES384 is forbidden, but proven in 2027.
+    fn collect(bindings: &Value, record: &Record, proof: Option<i64>) -> (Vec<Value>, Vec<Value>) {
+        let timeline = timeline(json!([]));
+        let mut history = SignatureHistory::new(bindings, &timeline, year(2036), proof).unwrap();
+        history.collect(record);
+        (history.signatures, history.publications)
+    }
+
+    fn record(session: Value) -> Record {
+        let mut session = session;
+        session["@id"] = json!("session");
+        Record::new(json!({ "chargingSessions": [session] })).unwrap()
+    }
+
+    fn reading(timestamp: &str) -> Record {
+        let mut record = record(json!({ "measurements": [{ "energyMeterId": "meter", "values": [
+            { "timestamp": timestamp, "result": { "status": "ValidSignature" } },
+                { "timestamp": timestamp, "result": { "status": "InvalidSignature" } }] }] }));
+        record.origins[0].reading_signatures = [((0, 0), material("Alfen")), ((0, 1), material("Alfen"))].into();
+        record
+    }
+
+    #[test]
+    fn readings_need_a_binding_at_their_time() {
+        let assess = |bindings: &Value, record: &Record, proof| {
+            let rows = collect(bindings, record, proof).0;
+            assert_eq!(rows.len(), 1);
+            (rows[0]["historicalStatus"].as_str().unwrap().to_string(), rows[0]["reason"].as_str().unwrap().to_string())
+        };
+        let (own, proof) = (bindings("Alfen", "meter", "meter"), Some(year(2027)));
+        let expect = |status: &str, reason: &str| (status.to_string(), reason.to_string());
+        let valid = reading("2025-01-01T00:00:00Z");
+        assert_eq!(assess(&own, &valid, proof), expect("supported", "supported"));
+        assert_eq!(assess(&bindings("Alfen", "meter", "other"), &valid, proof), expect("unproven", "missing-binding"));
+        assert_eq!(assess(&bindings("Alfen", "stationSession", "meter"), &valid, proof), expect("unproven", "missing-binding"));
+        assert_eq!(assess(&own, &valid, None), expect("unproven", "missing-proof"));
+        // The end of a binding is not part of it.
+        assert_eq!(assess(&own, &reading("2026-01-01T00:00:00Z"), proof), expect("unproven", "missing-binding"));
+        assert_eq!(assess(&own, &reading("2028-01-01T00:00:00Z"), proof), expect("chronologyConflict", "chronologyConflict"));
+        for ambiguous in ["2025-01-01T00:00:00", "2025-02-30T00:00:00Z", "2025-01-01", "2025-01-01T24:00:00Z", "yesterday"] {
+            assert_eq!(assess(&own, &reading(ambiguous), proof), expect("unproven", "missing-time"), "{ambiguous}");
+        }
+        // The signature names another meter than the record.
+        let mut foreign = valid;
+        foreign.origins[0].reading_scopes.insert((0, 0), SignedScope { subject: "meter".into(), at: Some(year(2024)) });
+        assert_eq!(assess(&own, &foreign, proof), expect("rejected", "role-rejected"));
+    }
+
+    #[test]
+    fn countersignatures_depend_on_what_they_confirm() {
+        let assess = |status: &str, with_key: bool| {
+            let mut record = record(json!({ "evVerificationResult": { "evConfirmationResults": [{ "index": 0,
+                "signatureVerification": { "signatures": [{ "status": status, "algorithm": "ES384" }],
+                                           "assessments": [{ "authorization": "authorized" }] },
+                "countersignatureVerification": { "signatures": [{ "status": "validSignature", "algorithm": "ES384" }],
+                                                  "assessments": [{ "authorization": "authorized" }] } }] } }));
+            for (list, role) in [("signatures", "electricVehicle"), ("stationCountersignatures", "stationCountersignature")] {
+                let scope = ReceiptScope { profile: "confirmation".into(), role, subject: Some("ev".into()),
+                                           timestamp: Some("2025-01-01T00:00:00Z".into()),
+                                           material: with_key.then(|| material("")) };
+                record.origins[0].receipt_scopes.insert(format!("/evConfirmations/0/{list}/0"), scope);
+            }
+            let mut both = bindings("confirmation", "electricVehicle", "ev");
+            both["bindings"].as_array_mut().unwrap().push(bindings("confirmation", "stationCountersignature", "ev")["bindings"][0].clone());
+            collect(&both, &record, Some(year(2027))).0.iter().map(|row| row["reason"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+        };
+        assert_eq!(assess("validSignature", true), ["supported", "supported"]);
+        assert_eq!(assess("invalidSignature", true), ["signature-failed", "primary-rejected"]);
+        assert_eq!(assess("unknownPublicKey", true), ["unknownPublicKey", "primary-unproven"]);
+        assert_eq!(assess("validSignature", false), ["incomplete-history", "incomplete-history"]);
+    }
+
+    #[test]
+    fn a_record_cannot_change_what_a_station_signed() {
+        let original = |end: i64| to_base64(json!({ "station_mac": "00:11", "outlet": 1, "end_time": end }).to_string().as_bytes());
+        let assess = |original: String, evse: &str| {
+            let mut record = record(json!({ "EVSEId": evse, "end": "2025-01-01T00:00:00Z", "original": original,
+                                            "verificationResult": { "status": "ValidSignature" } }));
+            record.origins[0].signature = Some(material("ChargePoint"));
+            collect(&bindings("ChargePoint", "stationSession", "00:11-1"), &record, Some(year(2027))).0[0]["reason"].clone()
+        };
+        let end = year(2025) / 1000;
+        assert_eq!(assess(original(end), "00:11-1"), "supported");
+        assert_eq!(assess(original(end + 1), "00:11-1"), "missing-time");
+        assert_eq!(assess(original(end), "00:11-2"), "missing-time");
+        assert_eq!(assess(String::new(), "00:11-1"), "missing-time");
+    }
+
+    /// Needs both candidates.
+    #[derive(Debug)]
+    struct Checkpoint(Vec<CheckpointCandidate>);
+
+    impl CheckpointReplay for Checkpoint {
+        fn candidates(&self) -> &[CheckpointCandidate] {
+            &self.0
+        }
+        fn required_witnesses(&self) -> usize {
+            1
+        }
+        fn verify(&self, candidates: &BTreeSet<usize>) -> Option<CheckpointQuorum> {
+            (candidates.len() == 2).then(|| CheckpointQuorum { signed_by: vec!["operator".into()], witnessed_by: vec!["witness".into()] })
+        }
+    }
+
+    #[test]
+    fn checkpoints_are_checked_again_without_revoked_signers() {
+        let assess = |revoked_from, proof| {
+            let candidate = |role: &str, revoked_from| CheckpointCandidate {
+                role: role.into(), signer: None, signed_at: year(2025), key_id: material("").key_id, algorithm: "ES384".into(),
+                    revoked_from,
+            };
+            let proof_checks = json!([{ "publications": [{ "commitId": "c", "checkpointId": "p" }] }]);
+            let mut record = record(json!({ "verificationResult": { "dimensions": { "proofChecks": proof_checks } } }));
+            let checkpoint = Checkpoint(vec![candidate("operator", None), candidate("witness", revoked_from)]);
+            record.origins[0].checkpoints.insert((0, 0), Arc::new(checkpoint));
+            collect(&json!({ "bindings": [] }), &record, proof).1[0]["historicalStatus"].clone()
+        };
+        assert_eq!(assess(None, Some(year(2027))), "supported");
+        assert_eq!(assess(Some(year(2026)), Some(year(2027))), "rejected");
+        assert_eq!(assess(None, None), "unproven");
+    }
+
+    #[test]
+    fn bindings_must_be_unambiguous() {
+        let timeline = timeline(json!([]));
+        let is_valid = |bindings: &Value| SignatureHistory::new(bindings, &timeline, 0, None).is_ok();
+        let mut twice = bindings("Alfen", "meter", "meter");
+        assert!(is_valid(&twice));
+        let mut second = twice["bindings"][0].clone();
+        second["validFrom"] = json!(year(2026));
+        second["validUntil"] = json!(year(2027));
+        twice["bindings"].as_array_mut().unwrap().push(second);
+        assert!(is_valid(&twice));
+        twice["bindings"][1]["validFrom"] = json!(year(2026) - 1);
+        assert!(!is_valid(&twice));
+        assert!(!is_valid(&bindings("Alfen", "driver", "meter")) && !is_valid(&bindings("", "meter", "meter")) && !is_valid(&json!({})));
+    }
 }

@@ -136,7 +136,8 @@ impl TimestampArchive {
         }
         let Some(envelope) = cose::open(token, TIMESTAMP_CONTENT_TYPE) else { bail!("Invalid timestamp envelope") };
         let stamp = from_cbor(&envelope.payload)?;
-        let (Some(hash), Some(issued_at)) = (stamp["hash"].as_str().and_then(|hash| hash.parse().ok()), instant(stamp.get("issuedAt"))) else {
+        let (Some(hash), Some(issued_at)) = (stamp["hash"].as_str().and_then(|hash| hash.parse().ok()),
+                                             instant(stamp.get("issuedAt"))) else {
             bail!("Invalid timestamp envelope");
         };
         if self.request(hash)?.to_payload(issued_at)? != envelope.payload {

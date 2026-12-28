@@ -22,7 +22,8 @@ text_enum! {
 text_enum! {
     /// Whether a key was valid at some time. `Stale` means that nobody has
     /// checked for a revocation since.
-    KeyStatus { Valid = "valid", NotYetValid = "notYetValid", Expired = "expired", Revoked = "revoked", Unknown = "unknown", Stale = "stale" }
+    KeyStatus { Valid = "valid", NotYetValid = "notYetValid", Expired = "expired", Revoked = "revoked", Unknown = "unknown",
+                Stale = "stale" }
 }
 text_enum! {
     /// Whether an archive was protected without a gap. Says nothing about the
@@ -129,7 +130,8 @@ impl PolicyTimeline {
                 forbidden_from: optional(rule.get("forbiddenFrom"), time)?,
             };
             let deprecated = algorithm.deprecated_from.unwrap_or(algorithm.valid_from);
-            if is_blank(name) || deprecated < algorithm.valid_from || algorithm.forbidden_from.is_some_and(|forbidden| forbidden < deprecated)
+            if is_blank(name) || deprecated < algorithm.valid_from
+                || algorithm.forbidden_from.is_some_and(|forbidden| forbidden < deprecated)
                 || algorithms.insert(name.to_string(), algorithm).is_some()
             {
                 bail!("Invalid or duplicate algorithm timeline");

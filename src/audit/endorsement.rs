@@ -112,13 +112,15 @@ fn digest<'a>(value: Option<&'a Value>, name: &str) -> Result<&'a str> {
 }
 
 fn replay(value: Option<&Value>) -> Result<Value> {
-    let value = exact(value, &["reproduced", "reportMatches", "policyMatches", "findingsMatch", "originalReportDigest", "actualReportDigest",
-                               "archivedPolicyDigest", "manifestSignature", "implementation", "application"], "replay")?;
+    const MEMBERS: [&str; 10] = ["reproduced", "reportMatches", "policyMatches", "findingsMatch", "originalReportDigest",
+                                 "actualReportDigest", "archivedPolicyDigest", "manifestSignature", "implementation", "application"];
+    let value = exact(value, &MEMBERS, "replay")?;
     let flag = |name| flag(value.get(name), name);
     let digest = |name| digest(value.get(name), name);
     exact(value.get("implementation"), &["name", "version"], "replay.implementation")?;
     let implementation = Software::read(value.get("implementation"), "replay.implementation")?;
-    let [reproduced, report, policy, findings] = [flag("reproduced")?, flag("reportMatches")?, flag("policyMatches")?, flag("findingsMatch")?];
+    let [reproduced, report, policy, findings] = [flag("reproduced")?, flag("reportMatches")?, flag("policyMatches")?,
+                                                  flag("findingsMatch")?];
     let (original, actual) = (digest("originalReportDigest")?, digest("actualReportDigest")?);
     if reproduced != (report && policy) {
         bail!("replay.reproduced must equal reportMatches and policyMatches");
@@ -152,7 +154,7 @@ fn application_check(value: Option<&Value>) -> Result<Value> {
     let reference = exact(value.get("reference"), &["uri", "digest"], "applicationCheck.reference")?;
     let uri = reference["uri"].as_str().filter(|uri| is_normal_https_url(uri));
     let Some(uri) = uri else {
-        bail!("applicationCheck.reference.uri must be an https URL in normalized form, without credentials, of at most {MAX_URI} characters");
+        bail!("applicationCheck.reference.uri must be a normalized https URL without credentials of at most {MAX_URI} characters");
     };
     Ok(json!({
         "result": result.as_str(), "release": release.as_ref().map(ApplicationRelease::as_json),
@@ -293,12 +295,14 @@ pub(crate) mod tests {
     #[test]
     fn application_checks_need_an_identity() {
         let identity = ApplicationIdentity::new(
-            &json!({ "application": { "name": "App", "version": "1" }, "runtime": { "kind": "node" } }), &Software::new("Core", "1")).unwrap();
+            &json!({ "application": { "name": "App", "version": "1" }, "runtime": { "kind": "node" } }),
+            &Software::new("Core", "1")).unwrap();
         let package = archive::encode(&[(APPLICATION_IDENTITY_PATH.to_string(), identity.to_bytes())].into()).unwrap();
         let other = archive::encode(&[("a.txt".to_string(), Vec::new())].into()).unwrap();
         let endorse = |package: &[u8], version: &str, uri: &str| {
             let mut value = acknowledged(package);
-            value["applicationCheck"] = json!({ "result": "knownRelease", "release": { "name": "App", "version": version, "commit": null, "artifacts": [] },
+            value["applicationCheck"] = json!({ "result": "knownRelease",
+                                                "release": { "name": "App", "version": version, "commit": null, "artifacts": [] },
                                                 "reference": { "uri": uri, "digest": Digest::Sha256.labelled(b"list") } });
             Endorsement::new(&value).and_then(|endorsement| Package::new(package).check(&endorsement))
         };
@@ -306,7 +310,8 @@ pub(crate) mod tests {
         assert!(endorse(&package, "1", uri).is_ok());
         assert!(endorse(&package, "2", uri).is_err());
         assert!(endorse(&other, "1", uri).is_err());
-        for uri in ["http://example.org/", "https://example.org", "https://EXAMPLE.org/", "https://me@example.org/", "https://example.org/a b", "x"] {
+        for uri in ["http://example.org/", "https://example.org", "https://EXAMPLE.org/", "https://me@example.org/",
+                    "https://example.org/a b", "x"] {
             assert!(endorse(&package, "1", uri).is_err(), "{uri}");
         }
     }
