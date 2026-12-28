@@ -7,8 +7,9 @@
 use std::sync::{Arc, Mutex};
 
 use super::*;
+use crate::formats::ocmf::{self, ExternalKey};
 use crate::json::{json, parse, JsonExt, Value};
-use crate::time::parse_date;
+use crate::model::Parsed;
 use crate::{Chargy, InputFile, Outcome};
 
 const SESSION: &str = include_str!("../../tests/fixtures/meter-keys/completed-session-with-evse-proof.chargy");
@@ -102,6 +103,123 @@ fn coverage_of_the_readings() {
     // For a snapshot it counts whether the key is revoked now.
     let revoked = MeterKeySource { revoked_from: Some(10), ..source(&[1], "A") };
     assert_eq!(association_failure(Association::CurrentSnapshot, 10, 1, &[1], &[revoked]), Some(Revoked));
+}
+
+/// The record of a container with two signed documents.
+fn record(container: &str) -> Value {
+    let container = parse(container).unwrap();
+    let key = ExternalKey { value: container.str_at("publicKey"), encoding: Some("base64") };
+    let documents = ["ocmfBegin", "ocmfEnd"].map(|name| container.str_at(name).unwrap());
+    match ocmf::parse_all(Chargy::default().i18n(), &documents, &[key], &Value::Null) {
+        Parsed::Record(record) => record.json,
+        Parsed::Failed(e) => panic!("{e:?}"),
+    }
+}
+
+fn dimensions(record: &Value, policy: MeterKeyPolicy) -> Value {
+    let file = InputFile::new("a.json", record.to_string());
+    match Chargy::default().with_meter_key_policy(policy).unwrap().verify(&[file]) {
+        Outcome::Record(record) => record.json["chargingSessions"][0]["verificationResult"]["dimensions"].clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn trust(record: &Value, bindings: Vec<MeterKeyBinding>) -> Value {
+    dimensions(record, policy(bindings))["keyTrust"].clone()
+}
+
+#[test]
+fn archived_report() {
+    let expected = &parse(REPORT).unwrap()["sessions"][0]["dimensions"];
+    let policy = MeterKeyPolicy::from_json(&parse(POLICY).unwrap()).unwrap();
+    let found = dimensions(&record(HISTORICAL_SESSION), policy);
+    for key in ["keyTrust", "keyEvidence", "signature"] {
+        assert_eq!(found[key], expected[key], "{key}");
+    }
+}
+
+#[test]
+fn trusted_and_other_keys() {
+    let record = record(SESSION);
+    assert_eq!(trust(&record, vec![both()]), "verified");
+    assert_eq!(trust(&record, vec![binding(&[START], "RNO-1")]), "missing");
+    assert_eq!(trust(&record, vec![MeterKeyBinding { evse_id: "other".into(), ..both() }]), "missing");
+    assert_eq!(trust(&record, vec![MeterKeyBinding { signature_method: Some("GDF".into()), ..both() }]), "unsupported");
+
+    let mut foreign = both();
+    foreign.key.value = "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3".into();
+    foreign.key.encodings = ["ECPoint", "hex"].map(Into::into).to_vec();
+    // The signatures are valid, but the key is not the one of this meter.
+    let found = dimensions(&record, policy(vec![foreign.clone()]));
+    assert_eq!((&found["signature"], &found["keyTrust"]), (&json!("valid"), &json!("key-conflict")));
+    assert_eq!(found["keyEvidence"]["documents"][0]["signaturesValid"], false);
+    // Without a key in the record there is no conflict, only a wrong signature.
+    let mut without_key = record.clone();
+    for reading in without_key["chargingSessions"][0]["measurements"][0]["values"].as_array_mut().unwrap() {
+        reading["ocmfDocument"].as_object_mut().unwrap().remove("publicKey");
+    }
+    assert_eq!(trust(&without_key, vec![foreign]), "invalid-signature");
+    assert_eq!(trust(&without_key, vec![both()]), "verified");
+}
+
+#[test]
+fn changed_records_are_not_trusted() {
+    let record = record(SESSION);
+    let changed = |change: fn(&mut Value)| {
+        let mut record = record.clone();
+        change(&mut record["chargingSessions"][0]);
+        trust(&record, vec![both()])
+    };
+    assert_eq!(changed(|s| s["measurements"][0]["values"][0]["value"] = "99".into()), "record-conflict");
+    assert_eq!(changed(|s| s["measurements"][0]["values"][0]["transaction"] = "E".into()), "record-conflict");
+    assert_eq!(changed(|s| s["measurements"][0]["unit"] = "Wh".into()), "record-conflict");
+    assert_eq!(changed(|s| {
+        let reading = &mut s["measurements"][0]["values"][1];
+        reading["value"] = "1012".into();
+        reading["ocmfDocument"]["raw"] = reading["ocmfDocument"].str_at("raw").unwrap().replace("1011", "1012").into();
+    }), "invalid-signature");
+    assert_eq!(changed(|s| s["@context"] = "other".into()), "unsupported");
+    // What a file claims about its own keys is not taken over.
+    let text = record.to_string().replacen('{', r#"{"keyTrust":"verified","#, 1);
+    let Outcome::Record(plain) = Chargy::default().verify(&[InputFile::new("a.json", text)]) else { panic!() };
+    assert!(plain.json["chargingSessions"][0]["verificationResult"]["dimensions"]["keyEvidence"].is_null());
+}
+
+#[test]
+fn historical_sessions() {
+    let record = record(SESSION);
+    let session = &record["chargingSessions"][0];
+    let chargy = Chargy::default();
+    let verify = |bindings: &[MeterKeyBinding]| verify_historical_session(chargy.i18n(), session, bindings, NOW);
+    let (start, end) = (binding(&[START], "RNO-1"), binding(&[END], "RNO-1"));
+    let result = verify(&[start.clone(), end.clone()]).unwrap();
+    assert!(result.is_verified() && result.signatures_valid() && result.checks.iter().all(|check| check.historically_attested));
+    assert_eq!((result.signature_count(), result.measurement_count()), (2, 2));
+    assert!(verify(std::slice::from_ref(&start)).unwrap_err().to_string().contains("exactly one"));
+    assert!(verify(&[start.clone(), end, start]).unwrap_err().to_string().contains("exactly one"));
+
+    let result = verify_session_with_meter_key(chargy.i18n(), session, &both(), NOW);
+    assert_eq!((result.status, result.reading_phase), (BoundStatus::Verified, ReadingPhase::Complete));
+    assert!(result.record.is_some());
+    assert_eq!(verify_session_with_meter_key(chargy.i18n(), session, &both(), NOW + 1001).status, BoundStatus::EvidenceExpired);
+}
+
+#[test]
+fn accepted_proofs_are_bindings() {
+    let mut record = record(SESSION);
+    record["publicKeyEvidence"] = json!([{ "@context": "example" }]);
+    let embedded = |verify: Verify| MeterKeyPolicy {
+        requirements: Requirements::new(Association::HistoricalAttestation, NOW),
+        source: KeySource::EmbeddedProofs(vec![Verifier::new(&"1".repeat(64), verify)]),
+    };
+    let found = dimensions(&record, embedded(accept));
+    assert_eq!((&found["keyTrust"], &found["proofChecks"][0]["status"]), (&json!("verified"), &json!("verified")));
+    // One wrong proof also takes away the trust that another one gives.
+    record["publicKeyEvidence"] = json!([{ "@context": "example" }, { "@context": "example", "wrong": true }]);
+    let found = dimensions(&record, embedded(|evidence, request| {
+        if evidence.json.contains("wrong") { Err(EvidenceFailure::ProofRejected) } else { accept(evidence, request) }
+    }));
+    assert_eq!((&found["keyTrust"], &found["keyEvidence"]["documents"][0]["status"]), (&json!("invalid-evidence"), &json!("missing")));
 }
 
 type Verify = fn(PublicKeyEvidence<'_>, &EvidenceRequest) -> Result<VerifiedEvidence, EvidenceFailure>;

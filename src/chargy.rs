@@ -18,7 +18,7 @@ use crate::json::Value;
 use crate::merge;
 use crate::meter_keys::MeterKeyPolicy;
 use crate::model::{push, InputFile, Issue, Level, Record, SessionCryptoResult, SessionVerificationResult};
-use crate::verification::{self, DetachedKeys, ValidationRules};
+use crate::verification::{self, DetachedKeys, Trust, ValidationRules};
 use crate::{dcc, live_link};
 
 /// What the files turned out to be.
@@ -154,25 +154,26 @@ impl Chargy {
         if files.is_empty() || (detected.is_empty() && !certificates.is_empty()) {
             return nothing_found(SessionVerificationResult::NoChargeTransparencyRecordsFound);
         }
-        let trust = self.dcc_trust.clone().map(|mut trust| {
+        let certificate_trust = self.dcc_trust.clone().map(|mut trust| {
             trust.certificates.extend(certificates);
             trust
         });
+        let trust = Trust { certificates: certificate_trust.as_ref(), meter_keys: self.meter_key_policy() };
         if detected.len() == 1 {
             return match detected.remove(0).outcome {
-                Outcome::Record(record) => match verification::verify(self, &record, &DetachedKeys::default(), trust.as_ref()) {
+                Outcome::Record(record) => match verification::verify(self, &record, &DetachedKeys::default(), trust) {
                     Ok(record) => Outcome::Record(record),
                     Err(result) => Outcome::Failed(result),
                 },
                 other => other,
             };
         }
-        self.combine(detected, &mut scopes, trust.as_ref()).map_or_else(|| nothing_found(SessionVerificationResult::InvalidSessionFormat), Outcome::Record)
+        self.combine(detected, &mut scopes, trust).map_or_else(|| nothing_found(SessionVerificationResult::InvalidSessionFormat), Outcome::Record)
     }
 
     /// Verifies every record for itself, with its own keys and issuers, before
     /// their sessions come together.
-    fn combine(&self, detected: Vec<Detected>, scopes: &mut Scopes, trust: Option<&dcc::TrustPolicy>) -> Option<Record> {
+    fn combine(&self, detected: Vec<Detected>, scopes: &mut Scopes, trust: Trust<'_>) -> Option<Record> {
         let mut merged = merge::empty();
         let mut devices = Devices::default();
         let mut first = true;
@@ -217,12 +218,12 @@ impl Chargy {
 
     /// Verifies a record again, for example with other settings.
     pub fn verify_record(&self, record: &Record) -> std::result::Result<Record, SessionCryptoResult> {
-        verification::verify(self, record, &DetachedKeys::default(), self.dcc_trust.as_ref())
+        verification::verify(self, record, &DetachedKeys::default(), Trust { certificates: self.dcc_trust.as_ref(), meter_keys: self.meter_key_policy() })
     }
 
     /// The verified meter values of a live link. `None` when it has none.
     pub fn verify_live_link_meter_values(&self, live_link: &Value) -> Option<Record> {
-        verification::verify(self, &live_link::meter_values(&self.i18n, live_link)?, &DetachedKeys::default(), None).ok()
+        verification::verify(self, &live_link::meter_values(&self.i18n, live_link)?, &DetachedKeys::default(), Trust::default()).ok()
     }
 
     /// Explains how a reading was verified: the signed fields and their bytes,

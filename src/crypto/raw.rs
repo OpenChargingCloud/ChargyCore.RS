@@ -6,7 +6,6 @@
 
 use std::str::FromStr;
 
-use vanaheimr_cose::composite::{composite_verify, CompositeScheme};
 use vanaheimr_cose::eddsa::eddsa_verify;
 use vanaheimr_cose::mldsa::{mldsa_verify, MldsaParam};
 use vanaheimr_cose::CoseCurve;
@@ -35,6 +34,17 @@ impl RawAlgorithm {
         }
     }
 
+    /// The object identifier of its keys.
+    pub const fn oid(self) -> &'static str {
+        match self {
+            Self::Ed25519 => "1.3.101.112",
+            Self::Ed448 => "1.3.101.113",
+            Self::MlDsa44 => "2.16.840.1.101.3.4.3.17",
+            Self::MlDsa65 => "2.16.840.1.101.3.4.3.18",
+            Self::MlDsa87 => "2.16.840.1.101.3.4.3.19",
+        }
+    }
+
     pub const fn public_key_size(self) -> usize {
         match self {
             Self::Ed25519 => 32,
@@ -42,16 +52,6 @@ impl RawAlgorithm {
             Self::MlDsa44 => 1312,
             Self::MlDsa65 => 1952,
             Self::MlDsa87 => 2592,
-        }
-    }
-
-    pub const fn signature_size(self) -> usize {
-        match self {
-            Self::Ed25519 => 64,
-            Self::Ed448 => 114,
-            Self::MlDsa44 => 2420,
-            Self::MlDsa65 => 3309,
-            Self::MlDsa87 => 4627,
         }
     }
 
@@ -65,9 +65,24 @@ impl RawAlgorithm {
         }
     }
 
+    pub const fn signature_size(self) -> usize {
+        match self {
+            Self::Ed25519 => 64,
+            Self::Ed448 => 114,
+            Self::MlDsa44 => 2420,
+            Self::MlDsa65 => 3309,
+            Self::MlDsa87 => 4627,
+        }
+    }
+
     /// Wrong lengths are no error: such a signature is just not valid.
     pub fn verify(self, message: &[u8], signature: &[u8], public_key: &[u8]) -> bool {
-        let ml_dsa = |param| mldsa_verify(param, signature, message, public_key, &[]);
+        self.verify_with_context(message, signature, public_key, &[])
+    }
+
+    /// Only ML-DSA has a context.
+    pub(super) fn verify_with_context(self, message: &[u8], signature: &[u8], public_key: &[u8], context: &[u8]) -> bool {
+        let ml_dsa = |param| mldsa_verify(param, signature, message, public_key, context);
         match self {
             Self::Ed25519 => eddsa_verify(CoseCurve::Ed25519, signature, message, public_key),
             Self::Ed448 => eddsa_verify(CoseCurve::Ed448, signature, message, public_key),
@@ -88,19 +103,4 @@ impl FromStr for RawAlgorithm {
             .find(|algorithm| algorithm.as_str() == name)
             .ok_or_else(|| crate::Error::new(format!("Unknown signature algorithm '{name}'")))
     }
-}
-
-/// ML-DSA together with a classic algorithm, by the object identifier of its
-/// keys.
-pub(crate) fn composite_scheme(oid: &str) -> Option<CompositeScheme> {
-    [CompositeScheme::MlDsa44Ed25519].into_iter().find(|scheme| scheme.oid() == oid)
-}
-
-pub(crate) fn composite_name(oid: &str) -> Option<&'static str> {
-    composite_scheme(oid).map(CompositeScheme::name)
-}
-
-/// Both halves have to be valid.
-pub(crate) fn verify_composite(scheme: CompositeScheme, message: &[u8], signature: &[u8], public_key: &[u8]) -> bool {
-    composite_verify(scheme, signature, message, public_key, &[]).unwrap_or(false)
 }
