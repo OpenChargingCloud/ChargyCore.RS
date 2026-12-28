@@ -108,9 +108,18 @@ fn parse_unit(text: &str, kind: Option<&str>) -> Option<(Unit, i64)> {
     Some((unit, power))
 }
 
+/// Numbers beyond these limits are no measurements, but slow to calculate with.
+const MAX_DIGITS: usize = 1000;
+const MAX_EXPONENT: i64 = 10_000;
+
 /// A number as the digital SI writes it. `NaN` and infinity are none.
 pub fn decimal(text: &str) -> Option<Decimal> {
-    Decimal::parse(text.trim()).ok()
+    let text = text.trim();
+    let (mantissa, exponent) = text.split_once(['e', 'E']).unwrap_or((text, "0"));
+    let digits = mantissa.chars().filter(char::is_ascii_digit).skip_while(|digit| *digit == '0').count();
+    let places = mantissa.split_once('.').map_or(0, |(_, places)| places.len());
+    let exponent = exponent.parse::<i64>().ok()?.checked_sub(i64::try_from(places).ok()?)?;
+    if digits > MAX_DIGITS || exponent.abs() > MAX_EXPONENT { None } else { Decimal::parse(text).ok() }
 }
 
 fn si_decimal(parent: &Element, name: &str) -> Option<Decimal> {
@@ -218,6 +227,10 @@ pub struct Measure {
     pub unit: Unit,
     pub value: Decimal,
     pub uncertainty: Option<Expanded>,
+}
+
+pub fn kelvin(celsius: &Decimal) -> Decimal {
+    celsius.add(&Decimal::new(27315, -2)).round(WORKING)
 }
 
 /// The factor from a relative unit to per cent.

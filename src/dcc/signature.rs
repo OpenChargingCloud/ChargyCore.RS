@@ -16,7 +16,7 @@ use super::document::{self, Element, Node, DCC};
 use super::keys::{strict_base64, Algorithm, Family, Key};
 use crate::error::Error;
 
-const DS: &str = "http://www.w3.org/2000/09/xmldsig#";
+pub const DS: &str = "http://www.w3.org/2000/09/xmldsig#";
 const DS11: &str = "http://www.w3.org/2009/xmldsig11#";
 const EXCLUSIVE: &str = "http://www.w3.org/2001/10/xml-exc-c14n#";
 const FILTER: &str = "http://www.w3.org/2002/06/xmldsig-filter2";

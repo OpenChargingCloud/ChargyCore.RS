@@ -9,8 +9,12 @@
 mod balance;
 mod certificate;
 mod checks;
+mod consistency;
+mod cose;
 mod document;
 mod keys;
+mod mcbor;
+mod mcbor_si;
 mod profile;
 mod quantity;
 mod schema;
@@ -104,6 +108,6 @@ pub(crate) fn is_certificate_xml(text: &str) -> bool {
     certificate::is_xml(text)
 }
 
-pub(crate) fn is_certificate_mcbor(_data: &[u8]) -> bool {
-    false
+pub(crate) fn is_certificate_mcbor(data: &[u8]) -> bool {
+    certificate::binary(data).is_some_and(|data| certificate::translated(&data).is_ok())
 }
