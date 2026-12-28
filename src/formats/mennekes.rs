@@ -8,6 +8,7 @@
 //! data set with ECDSA on secp192r1 and a SHA-256 hash that is cut to 192 bits.
 
 use super::{combine, contexts, parsed, reading_status, verify_complete_series, verify_ecdsa, Checked, Details, ReadingContext};
+use super::signed_readings::{fits_hex, fits_signed, fits_time32, fits_unsigned, is_missing_or, is_signed_meter, replaces_signed_unit};
 use super::{Rejection, Verifier};
 use crate::bytes::{from_hex, sha256, to_hex, to_int32, SignedBuffer};
 use crate::crypto::{Curve, PublicKey};
@@ -27,6 +28,8 @@ use crate::xml::{child, elements, trimmed_text, Document, Node};
 const OBIS: &str = "1-0:1.17.0*255";
 /// Watt hours in the code list of DLMS.
 const UNIT: u8 = 30;
+/// The largest integer that a number in JSON holds exactly.
+const MAX_VALUE: i64 = (1 << 53) - 1;
 
 pub(crate) fn parse(i18n: &I18n, document: &Document<'_>) -> Parsed {
     let root = document.root_element();
@@ -175,7 +178,10 @@ fn parse_reading(node: Node<'_, '_>) -> Result<(Value, f64)> {
 }
 
 pub(crate) fn verify(verifier: &Verifier<'_>, session: &mut Value, origin: &mut SessionOrigin) -> SessionCryptoResult {
-    verify_complete_series(session, origin, |context| verify_reading(verifier, context));
+    verify_complete_series(session, origin, |context| {
+        verify_reading(verifier, context)
+            .compared(verifier.i18n, shows_signed_descriptor(context.measurement), shows_signed_fields(context))
+    });
     let mut status = None;
     for measurement in session.get_mut("measurements").and_then(Value::as_array_mut).into_iter().flatten() {
         let readings = measurement.items("values");
@@ -209,6 +215,39 @@ fn contradictions(i18n: &I18n, measurement: &Value) -> Vec<Issue> {
         (!increases, "Pagination must increase from start to end."),
         (decimal(start) > decimal(end), "Meter value must not decrease."),
     ].into_iter().filter(|(found, _)| *found).map(|(_, message)| Issue::new(i18n.multilanguage(message), Level::High)).collect()
+}
+
+/// Whether OBIS code, unit and scale shown are the signed ones. The format
+/// fixes code and unit, so other ones would not change the signed bytes.
+fn shows_signed_descriptor(measurement: &Value) -> bool {
+    measurement.str_at("obis") == Some(OBIS)
+        && (!measurement.has("unit") || measurement.str_at("unit") == Some("Wh"))
+        && is_missing_or(measurement.get("unitEncoded"), UNIT.into())
+        && fits_signed(measurement.get("scale"), 8)
+        && !replaces_signed_unit(measurement)
+}
+
+/// Whether the signed fields hold everything that is shown.
+fn shows_signed_fields(context: ReadingContext<'_>) -> bool {
+    let ReadingContext { measurement, reading, .. } = context;
+    let meter = clean(measurement.str_at("serverId").unwrap_or_default());
+    let signature = clean(reading.str_at("originalSignature").unwrap_or_default());
+    let events = reading.num_at("eventCounter");
+    let signed_events = signature.get(96..).and_then(|hex| u16::from_str_radix(hex, 16).ok());
+    let same = |shown: &str, signed: &str| !reading.has(shown) || text_of(reading.get(shown)) == text_of(reading.get(signed));
+    is_signed_meter(context.session, measurement, &meter)
+        && fits_hex(Some(&meter.as_str().into()), 10)
+        && fits_time32(reading.get("timestamp"))
+        && fits_time32(customer_time(context))
+        && (!reading.has("secondsIndex") || fits_unsigned(reading.get("secondsIndex"), 32))
+        && fits_unsigned(reading.get("paginationId"), 32)
+        && fits_unsigned(reading.get("eventCounter"), 16)
+        && signed_events.is_none_or(|signed| events == Some(signed.into()))
+        && Decimal::from_json(&reading["value"]).is_ok_and(|value| value.is_integer() && !value.is_negative() && value <= MAX_VALUE.into())
+        // Stations state up to 32 bits of the meter status, but only the lowest
+        // byte is signed. The original file does not prove the other bits either.
+        && same("statusMeter", "meterStatusNumber")
+        && same("logBookIndex", "eventCounter")
 }
 
 fn verify_reading(verifier: &Verifier<'_>, context: ReadingContext<'_>) -> Checked {

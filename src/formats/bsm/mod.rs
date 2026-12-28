@@ -14,6 +14,7 @@ pub(crate) use parse::parse;
 use parse::snapshot_type;
 
 use super::{all_readings_valid, verify_complete_series, verify_ecdsa, Checked, Details, ReadingContext};
+use super::signed_readings::{fits_signed, fits_unsigned, is_scaled, is_signed_meter, shown_time};
 use super::{Rejection, Verifier};
 use crate::bytes::{from_hex_prefix, sha256, to_hex, to_int32, SignedBuffer};
 use crate::crypto::{der, Curve, PublicKey};
@@ -22,6 +23,7 @@ use crate::display::groups;
 use crate::error::{Error, Result};
 use crate::json::{json, number_to_string, text_of, JsonExt, ObjectBuilder, Value};
 use crate::model::{CryptoResult, SessionCryptoResult, SessionOrigin, SessionVerificationResult, SignatureMaterial, VerificationResult};
+use crate::obis::{energy_direction, EnergyDirection};
 use crate::time::format_timestamp;
 
 /// The signed numbers in signed order, with the DLMS code of their unit. The
@@ -80,6 +82,61 @@ fn signed_data(reading: &Value) -> Result<(SignedBuffer, CryptoResult)> {
     Ok((buffer, result))
 }
 
+/// Whether the units and scales shown are the signed ones. Applications show
+/// the first phenomenon and scale the reading with it, but the signature covers
+/// the scale factors of the snapshot and the units that BSM fixes.
+fn shows_signed_units(measurement: &Value, reading: &Value) -> bool {
+    let is_missing = |shown: Option<&Value>| shown.is_none_or(|shown| shown.is_null() || shown == "");
+    let shows = |object: &Value, key: &str, expected: &str| is_missing(object.get(key)) || object.str_at(key) == Some(expected);
+    // Both energy registers count the imported energy.
+    let is_import = |object: &Value| is_missing(object.get("obis"))
+        || object.str_at("obis").and_then(energy_direction) == Some(EnergyDirection::Charge);
+    let has_code = |object: &Value, code: u8| is_missing(object.get("unitEncoded")) || object.num_at("unitEncoded") == Some(code.into());
+
+    let is_shown = |index: usize, phenomenon: &Value| {
+        let name = phenomenon.str_at("value").unwrap_or_default();
+        let (unit, code, scale) = match name {
+            "value" | "RCR" => ("Wh", WATT_HOUR, "RCR_SF"),
+            "TotWhImp" => ("Wh", WATT_HOUR, "TotWhImp_SF"),
+            "W" => ("W", WATT, "W_SF"),
+            _ => return false,
+        };
+        let shown_scale = phenomenon.num_at("scale");
+        (index == 0) == (name == "value")
+            && phenomenon.str_at("unit") == Some(unit) && has_code(phenomenon, code) && (name == "W" || is_import(phenomenon))
+            && shown_scale.is_some()
+            // The energy has one scale in all snapshots. The one of the other
+            // registers can change, and the import states the last one.
+            && if name == "value" { shown_scale == reading.num_at(scale) }
+               else { measurement.items("values").any(|reading| shown_scale == reading.num_at(scale)) }
+    };
+    ["RCR_SF", "TotWhImp_SF", "W_SF"].iter().all(|scale| fits_signed(reading.get(*scale), 8))
+        && shows(reading, "RCR_Unit", "Wh") && shows(reading, "TotWhImp_Unit", "Wh") && shows(reading, "W_Unit", "W")
+        // An application may copy the first phenomenon to the series.
+        && shows(measurement, "unit", "Wh") && has_code(measurement, WATT_HOUR) && is_import(measurement)
+        && (is_missing(measurement.get("scale")) || measurement.num_at("scale") == reading.num_at("RCR_SF"))
+        && !is_scaled(measurement)
+        && match measurement.get("phenomena") {
+            None | Some(Value::Null) => true,
+            Some(Value::Array(phenomena)) => phenomena.iter().enumerate().all(|(index, phenomenon)| is_shown(index, phenomenon)),
+            Some(_) => false,
+        }
+}
+
+/// Whether the signed fields hold everything that is shown. The energy is
+/// calculated from `value`, but `RCR` is what was signed.
+fn shows_signed_fields(ReadingContext { session, measurement, reading, .. }: ReadingContext<'_>) -> bool {
+    // MA1 is the signed meter id, the measurement only repeats it.
+    is_signed_meter(session, measurement, reading.str_at("MA1").unwrap_or_default())
+        && same_decimal(reading.get("value"), reading.get("RCR"))
+        && shown_time(reading.get("timestamp")).zip(reading.num_at("Epoch"))
+            .is_some_and(|(shown, signed)| shown as f64 == signed * 1000.0)
+        && NUMBERS.iter().all(|(name, _)| match *name {
+            "W" | "TZO" => fits_signed(reading.get(*name), 32),
+            name => reading.num_at(name).is_some() && fits_unsigned(reading.get(name), 32),
+        })
+}
+
 fn verify_reading(verifier: &Verifier<'_>, context: ReadingContext<'_>) -> Result<Checked> {
     const MISMATCH: &str = "Verification_SignatureMismatch";
     let ReadingContext { measurement, reading, .. } = context;
@@ -123,15 +180,12 @@ fn verify_reading(verifier: &Verifier<'_>, context: ReadingContext<'_>) -> Resul
     }
     Ok(match checked {
         Err(rejection) => rejection.of(verifier.i18n, result),
-        // The energy is calculated from `value`, but `RCR` is what was signed.
-        Ok(_) if reading.num_at("RCR").is_none() || !same_decimal(reading.get("value"), reading.get("RCR")) => {
-            Rejection::new(VerificationResult::InvalidMeasurement, MISMATCH, None).of(verifier.i18n, result)
-        }
         Ok(key) => {
             result.status = VerificationResult::ValidSignature;
             let material = SignatureMaterial::new("BSMCrypt01", "ECDSA-secp256r1-SHA256", key.as_bytes(), buffer.as_bytes());
             let at = reading.num_at("Epoch").map(|seconds| (seconds * 1000.0) as i64);
             Checked { material: Some(material), ..result.into() }.signed_by(reading.str_at("MA1"), at)
+                .compared(verifier.i18n, shows_signed_units(measurement, reading), shows_signed_fields(context))
         }
     })
 }

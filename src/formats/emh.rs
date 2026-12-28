@@ -8,6 +8,7 @@
 //! is cut to 192 bits.
 
 use super::{all_readings_valid, contexts, verify_complete_series, Checked, Details, MeterSignature, ReadingContext, Verifier};
+use super::signed_readings::{fits_hex, fits_text, fits_time32, fits_unsigned, is_signed_meter, is_unit_of_code, shows_signed_unit};
 use crate::bytes::{pad_hex, sha256, SignedBuffer};
 use crate::crypto::Curve;
 use crate::decimal::Decimal;
@@ -16,11 +17,32 @@ use crate::energy::emh_unit_matches;
 use crate::error::{bail, Error, Result};
 use crate::json::{json, text_of, JsonExt, Value};
 use crate::model::{CryptoResult, SessionCryptoResult, SessionOrigin, SessionVerificationResult, VerificationResult};
-use crate::obis::obis_to_hex;
+use crate::obis::{is_whole_obis, obis_to_hex};
 
 pub(crate) fn verify(verifier: &Verifier<'_>, session: &mut Value, origin: &mut SessionOrigin) -> SessionCryptoResult {
-    verify_complete_series(session, origin, |context| verify_reading(verifier, context));
+    verify_complete_series(session, origin, |context| {
+        let ReadingContext { measurement, reading, .. } = context;
+        let unit = reading.get("emhUnit").and_then(|unit| unit.get("unit"));
+        let shows_unit = shows_signed_unit(measurement) && is_unit_of_code(unit, measurement.get("unitEncoded"));
+        verify_reading(verifier, context).compared(verifier.i18n, shows_unit, shows_signed_fields(context))
+    });
     SessionCryptoResult::new(all_readings_valid(session).unwrap_or(SessionVerificationResult::UnknownSessionFormat)).with_certainty(1.0)
+}
+
+/// Whether the signed fields hold everything that is shown.
+fn shows_signed_fields(ReadingContext { session, measurement, reading, .. }: ReadingContext<'_>) -> bool {
+    let meter = measurement.str_at("energyMeterId").unwrap_or_default();
+    let start = |key: &str| session.get("authorizationStart").and_then(|start| start.get(key));
+    fits_hex(measurement.get("energyMeterId"), 10)
+        && is_signed_meter(session, measurement, meter)
+        && fits_time32(reading.get("timestamp"))
+        && fits_hex(reading.get("infoStatus"), 1)
+        && fits_unsigned(reading.get("secondsIndex"), 32)
+        && fits_hex(reading.get("paginationId"), 4)
+        && measurement.str_at("obis").is_some_and(is_whole_obis)
+        && fits_hex(reading.get("logBookIndex"), 2)
+        && (session.str_at("@context") == Some(contexts::EDL_XML) || fits_text(start("@id"), 128))
+        && start("timestamp").is_none_or(|time| fits_time32(Some(time)))
 }
 
 /// A number that fits into the byte the meter signs. Anything else would be

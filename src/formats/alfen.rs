@@ -9,6 +9,7 @@
 
 use num_bigint::BigUint;
 
+use super::signed_readings::{fits_hex, fits_text, fits_time32, fits_unsigned, is_signed_meter, shows_signed_unit};
 use super::{all_readings_valid, contexts, ecdsa_profile, parsed, reading_status, verify_series, Checked, Details, ReadingContext, Verifier};
 use crate::bytes::{from_base32, pad_hex, sha256, sha384, sha512, to_hex, SignedBuffer};
 use crate::crypto::{Curve, PublicKey, Signature};
@@ -20,7 +21,7 @@ use crate::json::{json, text_of, JsonExt, ObjectBuilder, Value};
 use crate::model::{
     CryptoResult, Parsed, SessionCryptoResult, SessionOrigin, SessionVerificationResult, SignatureMaterial, VerificationResult,
 };
-use crate::obis::{measurement_name, obis_to_hex, parse_obis};
+use crate::obis::{is_whole_obis, measurement_name, obis_to_hex, parse_obis};
 use crate::time::to_iso_string;
 
 /// What all data sets of a session have in common. Zero and an empty text mean
@@ -215,8 +216,29 @@ fn record(common: &Common, readings: Vec<Value>, container: &Value, costs: &[(&'
 pub(crate) fn verify(verifier: &Verifier<'_>, session: &mut Value, origin: &mut SessionOrigin) -> SessionCryptoResult {
     // A single reading is no energy, so its signature does not matter.
     let complete = |series: &Value| series.items("values").len() > 1;
-    verify_series(session, origin, complete, |context| verify_reading(verifier, context));
+    verify_series(session, origin, complete, |context| {
+        verify_reading(verifier, context).compared(verifier.i18n, shows_signed_unit(context.measurement), shows_signed_fields(context))
+    });
     SessionCryptoResult::new(all_readings_valid(session).unwrap_or(SessionVerificationResult::UnknownSessionFormat)).with_certainty(0.5)
+}
+
+/// Whether the signed fields hold everything that is shown.
+fn shows_signed_fields(ReadingContext { session, measurement, reading, .. }: ReadingContext<'_>) -> bool {
+    let meter = measurement.str_at("energyMeterId").unwrap_or_default();
+    let user = session.get("authorizationStart").and_then(|start| start.get("@id"));
+    fits_hex(measurement.get("adapterId"), 10)
+        && fits_text(measurement.get("adapterFWVersion"), 4)
+        && fits_hex(measurement.get("adapterFWChecksum"), 2)
+        && fits_hex(measurement.get("energyMeterId"), 10)
+        && is_signed_meter(session, measurement, meter)
+        && fits_hex(reading.get("statusMeter"), 2)
+        && fits_hex(reading.get("statusAdapter"), 2)
+        && fits_unsigned(reading.get("secondsIndex"), 32)
+        && fits_time32(reading.get("timestamp"))
+        && measurement.str_at("obis").is_some_and(is_whole_obis)
+        && fits_text(user, 20)
+        && fits_unsigned(session.get("internalSessionId"), 32)
+        && fits_unsigned(reading.get("paginationId"), 32)
 }
 
 fn verify_reading(verifier: &Verifier<'_>, context: ReadingContext<'_>) -> Checked {

@@ -25,6 +25,9 @@ pub(crate) mod ocpi;
 pub(crate) mod pcdf;
 pub(crate) mod ptb;
 pub(crate) mod safe_xml;
+mod signed_readings;
+#[cfg(test)]
+mod tampered_tests;
 pub(crate) mod xml_container;
 
 use std::fmt::Display;

@@ -11,6 +11,7 @@ use super::document::Document;
 use super::signature::Candidate;
 use super::{import, Import, MAX_EXPANSION};
 use crate::decimal::same_decimal;
+use crate::formats::signed_readings::{is_missing_or, is_signed_meter, states_phenomena, with_status};
 use crate::formats::{combine, reading_status, Verifier};
 use crate::json::{json, stringify, JsonExt, Value};
 use crate::model::{SessionCryptoResult, SessionOrigin, SessionVerificationResult, VerificationResult};
@@ -31,7 +32,7 @@ pub(crate) fn verify(verifier: &Verifier<'_>, session: &mut Value, _origin: &mut
         let mut series = SessionVerificationResult::AtLeastTwoMeasurementsRequired;
         if count > 1 || known_supplementary.contains(&index) {
             for reading in 0..count {
-                if let Some((result, document)) = originals.verify(&session["measurements"][index], reading) {
+                if let Some((result, document)) = originals.verify(session, index, reading) {
                     let reading = &mut session["measurements"][index]["values"][reading];
                     if let Some(result) = result {
                         reading["result"] = result;
@@ -67,7 +68,8 @@ fn series_status(measurement: &Value) -> SessionVerificationResult {
             // The signature is valid, but not for the reading of the record.
             Some(VerificationResult::InvalidMeasurement) => Session::InvalidMeasurement,
             Some(VerificationResult::ValidSignature) => Session::ValidSignature,
-            _ => status,
+            // A reading without a result was not verified, whatever the one before is.
+            _ => Session::Unvalidated,
         };
         if status != Session::ValidSignature {
             break;
@@ -103,31 +105,40 @@ impl Originals<'_> {
     }
 
     /// The result of a reading, and the document as it was read now. `None`
-    /// when the reading has a result, or when there is nothing to verify. An
-    /// empty list of keys gives no result, but the document is replaced, so
-    /// that the status the record states is not shown.
-    fn verify(&mut self, measurement: &Value, index: usize) -> Option<(Option<Value>, Option<Value>)> {
+    /// when the reading has a result or no document. Without a signed text or
+    /// a key there is no result, but the document is replaced, so that the
+    /// status the record states is not shown.
+    fn verify(&mut self, session: &Value, measurement: usize, index: usize) -> Option<(Option<Value>, Option<Value>)> {
+        let measurement = &session["measurements"][measurement];
         let reading = measurement.items("values").nth(index).filter(|reading| reading.get("result").is_none())?;
         let document = reading.get("ocmfDocument")?;
-        let raw = document.str_at("raw").filter(|raw| !raw.is_empty())?;
-        let key = document.get("publicKey").filter(|key| !key.is_null())?;
+        let unvalidated = || with_status(document, VerificationResult::Unvalidated);
+        let raw = document.str_at("raw").filter(|raw| !raw.is_empty());
+        let Some((raw, key)) = raw.zip(document.get("publicKey").filter(|key| !key.is_null())) else {
+            return Some((None, Some(unvalidated())));
+        };
         let encoding = document.str_at("publicKeyEncoding");
         let import = self.read(raw, key, encoding);
         let has_no_key = key.as_array().is_some_and(Vec::is_empty);
         let is_unchecked = |document: &Document| has_no_key && document.status == VerificationResult::PublicKeyNotFound;
-        let status = |status: VerificationResult| Some((Some(json!({ "status": status.as_str() })), None));
-        let Some(Import { record, documents, .. }) = import.as_ref() else { return status(VerificationResult::InvalidSignature) };
+        let status = |status: VerificationResult, document| Some((Some(json!({ "status": status.as_str() })), Some(document)));
+        let Some(Import { record, documents, .. }) = import.as_ref() else {
+            return status(VerificationResult::InvalidSignature, with_status(document, VerificationResult::InvalidSignature));
+        };
 
         let document_of = |signed: &Value| documents.get(signed.get("ocmfDocument")?.as_u64()? as usize);
         let series = || record.items("chargingSessions").flat_map(|session| session.items("measurements"));
+        // The value is given in the signed unit, so nothing may scale it.
+        let shows_value = is_missing_or(measurement.get("scale"), 0.0) && !states_phenomena(measurement);
         let signed = series()
-            .filter(|series| ["obis", "unit", "currentType"].iter().all(|key| series.get(key) == measurement.get(key)))
+            .filter(|series| shows_value && ["obis", "unit", "currentType", "energyMeterId"].iter()
+                .all(|key| series.get(key) == measurement.get(key)))
+            .filter(|series| is_signed_meter(session, measurement, series.str_at("energyMeterId").unwrap_or_default()))
             .flat_map(|series| series.items("values")).find(|signed| same_signed_reading(reading, signed));
         if let Some(signed) = signed {
             let Some(document) = document_of(signed) else { return Some((signed.get("result").cloned(), None)) };
             if is_unchecked(document) {
-                let mut document = document.to_json();
-                document["validationStatus"] = VerificationResult::Unvalidated.as_str().into();
+                let mut document = with_status(&document.to_json(), VerificationResult::Unvalidated);
                 if let Some(encoding) = encoding {
                     document["publicKeyEncoding"] = encoding.into();
                 }
@@ -139,12 +150,12 @@ impl Originals<'_> {
         // A valid document that does not sign this reading proves nothing.
         let found = series().flat_map(|series| series.items("values")).filter_map(document_of).find(|document| document.raw == raw);
         if found.is_some_and(is_unchecked) {
-            return None;
+            return Some((None, Some(unvalidated())));
         }
         status(match found.map(|document| document.status) {
             None | Some(VerificationResult::ValidSignature) => VerificationResult::InvalidMeasurement,
             Some(status) => status,
-        })
+        }, found.map_or_else(unvalidated, Document::to_json))
     }
 }
 

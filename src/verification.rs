@@ -15,7 +15,7 @@ use crate::formats::{self, Verifier};
 use crate::json::{json, JsonExt, Value};
 use crate::model::{Issue, Level, Record, SessionCryptoResult, SessionOrigin, SessionVerificationResult, TotalEnergyPlausibility};
 use crate::obis::EnergyDirection;
-use crate::session_checks::{dimensions, outdated_algorithms};
+use crate::session_checks::{dimensions, outdated_algorithms, unfinished_transaction};
 use crate::meter_keys::{self, MeterKeyPolicy};
 use crate::{dcc, ev, Chargy};
 
@@ -94,6 +94,11 @@ fn verify_session(chargy: &Chargy, verifier: &Verifier<'_>, session: &mut Value,
     origin.reading_scopes.clear();
     origin.receipt_scopes.clear();
     origin.checkpoints.clear();
+    // Not every verifier states a result for the whole series, and the one the
+    // record brought along is not its own.
+    for measurement in session.get_mut("measurements").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
+        measurement.shift_remove("verificationResult");
+    }
     let mut station = formats::verify_session(verifier, session, origin);
     if ambiguous_keys {
         station.errors.push(Issue::new(i18n.multilanguage("Conflicting detached public keys"), Level::High).with_code("AMBIGUOUS_EXTERNAL_KEY"));
@@ -101,6 +106,9 @@ fn verify_session(chargy: &Chargy, verifier: &Verifier<'_>, session: &mut Value,
     let outdated = outdated_algorithms(session, origin);
     if !outdated.is_empty() {
         station.warnings.push(i18n.warning("Verification_OutdatedCryptography", Level::Medium, Some(outdated.join(", "))));
+    }
+    if let Some(part) = unfinished_transaction(session) {
+        station.warnings.push(i18n.warning("Verification_TransactionNotCompleted", Level::Medium, Some(part.into())));
     }
     let mut issues = Vec::new();
     let energy = if station.status == SessionVerificationResult::ValidSignature {

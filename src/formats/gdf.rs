@@ -8,6 +8,7 @@
 
 use super::emh::byte_field;
 use super::{all_readings_valid, verify_complete_series, Checked, Details, MeterSignature, ReadingContext, Verifier};
+use super::signed_readings::{fits_time32, is_signed_meter, shows_signed_unit};
 use crate::bytes::{is_hex, pad_hex, sha256, SignedBuffer};
 use crate::crypto::Curve;
 use crate::decimal::Decimal;
@@ -17,7 +18,13 @@ use crate::json::{json, text_of, JsonExt, Value};
 use crate::model::{CryptoResult, SessionCryptoResult, SessionOrigin, SessionVerificationResult, VerificationResult};
 
 pub(crate) fn verify(verifier: &Verifier<'_>, session: &mut Value, origin: &mut SessionOrigin) -> SessionCryptoResult {
-    verify_complete_series(session, origin, |context| verify_reading(verifier, context));
+    verify_complete_series(session, origin, |context| {
+        let ReadingContext { session, measurement, reading, .. } = context;
+        let start = session.get("authorizationStart").and_then(|start| start.get("timestamp"));
+        let shows_fields = is_signed_meter(session, measurement, measurement.str_at("energyMeterId").unwrap_or_default())
+            && fits_time32(reading.get("timestamp")) && fits_time32(start);
+        verify_reading(verifier, context).compared(verifier.i18n, shows_signed_unit(measurement), shows_fields)
+    });
     SessionCryptoResult::new(all_readings_valid(session).unwrap_or(SessionVerificationResult::UnknownSessionFormat)).with_certainty(0.5)
 }
 

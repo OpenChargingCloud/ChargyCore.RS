@@ -8,6 +8,7 @@
 //! describes a whole session, everything before `(SG:` is signed with ECDSA on
 //! secp256r1 and SHA-256.
 
+use super::signed_readings::{is_missing_or, is_signed_meter, states_phenomena, with_status};
 use super::{contexts, parsed, reading_status, verify_readings, Checked, Details, ReadingContext, Verifier};
 use crate::bytes::{from_hex, sha256, to_hex};
 use crate::crypto::{Curve, PublicKey, Signature};
@@ -24,6 +25,7 @@ use crate::time::{is_calendar_date, parse_date, to_iso_string};
 
 pub(crate) const PREFIX: &str = "128.8.0";
 const FIELDS: [&str; 14] = ["ST", "CT", "CD", "TV", "BV", "CSC", "SP", "RV", "SI", "CS", "HW", "DT", "PK", "SG"];
+const SCALE: f64 = -3.0;
 /// What precedes a point of secp256r1 in a DER encoded public key.
 const DER_KEY_PREFIX: &str = "3059301306072a8648ce3d020106082a8648ce3d030107034200";
 
@@ -363,17 +365,20 @@ pub(crate) fn verify(verifier: &Verifier<'_>, session: &mut Value, origin: &mut 
     // itself says.
     let mut documents = Vec::new();
     verify_readings(session, origin, |context| {
+        let mut replace = |document| documents.push((context.measurement_index, context.index, document));
         let Some(stored) = context.reading.get("pcdfDocument").filter(|d| !d.is_null()) else {
             return CryptoResult::new(InvalidMeasurement).into();
         };
         let Some(raw) = stored.str_at("raw").filter(|raw| !raw.is_empty()) else {
+            replace(with_status(stored, Unvalidated));
             return CryptoResult::new(Unvalidated).into();
         };
         let Ok(document) = read(raw) else {
+            replace(with_status(stored, InvalidSignature));
             return CryptoResult::new(InvalidSignature).into();
         };
         let checked = compare(verifier, context, &document);
-        documents.push((context.measurement_index, context.index, document));
+        replace(document);
         checked
     });
     for (measurement, index, document) in documents {
@@ -403,6 +408,9 @@ fn compare(verifier: &Verifier<'_>, context: ReadingContext<'_>, document: &Valu
         && measurement.get("unit") == data.get("readingUnit")
         && measurement.bool_at("alreadyScaled") == Some(true)
         && reading.get("timestamp") == data.get("stopTime")
+        && is_missing_or(measurement.get("scale"), SCALE)
+        && !states_phenomena(measurement)
+        && is_signed_meter(context.session, measurement, data.str_at("hardwareSerial").unwrap_or_default())
         && reading.str_at("statusMeter") == Some(STATUS)
         && same_decimal(reading.get("value"), data.get("readingValue"))
         && meter.into_iter().flat_map(|meter| meter.items("publicKeys")).filter_map(|key| key.str_at("value"))

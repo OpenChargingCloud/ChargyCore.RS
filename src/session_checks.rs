@@ -131,6 +131,28 @@ pub(crate) fn outdated_algorithms(session: &Value, origin: &SessionOrigin) -> Ve
     algorithms.into_iter().collect()
 }
 
+/// The part of a transaction that an ISA-EDL40 session is about when its end is
+/// missing. Such readings are correctly signed, but no finished session. The
+/// list name within the signed data decides, not what the record states.
+pub(crate) fn unfinished_transaction(session: &Value) -> Option<&'static str> {
+    if session.str_at("@context") != Some(contexts::EDL40) {
+        return None;
+    }
+    let mut unfinished = None;
+    for reading in session.items("measurements").flat_map(|measurement| measurement.items("values")) {
+        let document = reading.get("edl40Document").filter(|document| document.str_at("variant") == Some("ISA_EDL_40_P"))?;
+        if reading_status(reading) != Some(Reading::ValidSignature) {
+            return None;
+        }
+        match document.str_at("signedData")?.get(2 * 268..2 * 274)? {
+            "8180816201ff" => unfinished = Some("UPDATE"),
+            "8180816200ff" => unfinished = unfinished.or(Some("START")),
+            _ => return None,
+        }
+    }
+    unfinished
+}
+
 /// What the status of a reading says about its signature.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum ReadingOutcome {

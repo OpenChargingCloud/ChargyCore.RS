@@ -77,6 +77,35 @@ fn bias_between_both_directions() {
     }
 }
 
+/// Many digits of the variances must not make the square root slow.
+#[test]
+fn absolute_uncertainties_of_a_calibration() {
+    let mut case = Case::new(fixture!("v2g-asymmetric-bias/session.json"), fixture!("v2g-asymmetric-bias/dcc-trust-policy.json"),
+        &[fixture!("v2g-asymmetric-bias/v2g-station-meter-dcc.xml")]);
+    let mut text = String::from_utf8(case.policy.certificates[0].data.clone()).unwrap();
+    for (quantity, uncertainty) in [("basic_referenceValue", "0.02"), ("basic_measuredValue", "0.03")] {
+        let parts: Vec<String> = text.split_inclusive(&format!("<dcc:quantity refType=\"{quantity}\">")).map(str::to_string).collect();
+        assert!(parts.len() > 1);
+        text = parts.iter().enumerate().map(|(index, part)| if index == 0 { part.clone() } else {
+            part.replacen("</si:unitXMLList>", &format!(
+                "</si:unitXMLList><si:measurementUncertaintyUnivariateXMLList><si:expandedMUXMLList>\
+                 <si:valueExpandedMUXMLList>{uncertainty}</si:valueExpandedMUXMLList><si:coverageFactorXMLList>2</si:coverageFactorXMLList>\
+                 <si:coverageProbabilityXMLList>0.95</si:coverageProbabilityXMLList></si:expandedMUXMLList>\
+                 </si:measurementUncertaintyUnivariateXMLList>"), 1)
+        }).collect();
+    }
+    case.policy.certificates[0].data = text.into_bytes();
+    let started = std::time::Instant::now();
+    let result = case.run();
+    assert!(started.elapsed().as_secs() < 10);
+    // sqrt(0.02² + 0.03²) kWh at the load point of 10 kWh.
+    let meter = result["stationMeters"].as_object().unwrap().values().next().unwrap();
+    for (calibration, bias) in [("chargeCalibration", "1.4 %"), ("dischargeCalibration", "-1.4 %")] {
+        let calibration = &meter[calibration];
+        assert_eq!((&calibration["relativePercent"], &calibration["systematicBiasPercent"]), (&json!("0.360555 %"), &json!(bias)));
+    }
+}
+
 #[test]
 fn only_what_is_trusted_counts() {
     let check = |change: &dyn Fn(&mut Case), status: &str, code: &str| {

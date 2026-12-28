@@ -480,11 +480,18 @@ mod tests {
     }
 
     #[test]
-    fn a_changed_unit_text_gives_no_energy() {
-        for (text, plausibility) in [(EMH.to_string(), "plausible"), (EMH.replace("WATT_HOUR", "J"), "not-evaluated")] {
+    fn a_changed_unit_text_is_not_signed() {
+        for (text, status, plausibility, code) in [
+            (EMH.to_string(), "ValidSignature", "plausible", Value::Null),
+            (EMH.replace("WATT_HOUR", "J"), "InvalidSignature", "not-evaluated", json!("Verification_UnitDescriptorMismatch")),
+        ] {
             let Outcome::Record(record) = verify(&json(&text).unwrap()) else { panic!() };
-            let result = &record.json["chargingSessions"][0]["verificationResult"];
-            assert_eq!((&result["status"], &result["totalEnergyPlausibility"]), (&json!("ValidSignature"), &json!(plausibility)));
+            let session = &record.json["chargingSessions"][0];
+            let result = &session["verificationResult"];
+            assert_eq!((&result["status"], &result["totalEnergyPlausibility"]), (&json!(status), &json!(plausibility)));
+            for reading in session["measurements"][0].items("values") {
+                assert_eq!(reading["result"]["errors"][0]["code"], code);
+            }
         }
     }
 

@@ -53,10 +53,21 @@ does not say who that is. For this, give the library a `MeterKeyPolicy` with
 keys from a source you trust. The library never trusts a key because it comes
 with a record.
 
+A `.chargy` record states the original signed data and, next to them, what an
+application shows. Once a signature is valid, the value, time, unit, scale, OBIS
+code, status, counters and meter that are shown must be the signed ones, without
+anything cut off. Otherwise the reading is an `InvalidMeasurement` and the
+session is not valid. Names, the EVSE, tariffs, begin and end of the session and,
+for most formats, who authorized it are not compared with the signed data. Of the
+status, Mennekes meters sign the lowest byte only.
+
 The library does not use the network. A record that is only a link becomes
 `Outcome::Url`, and the application decides whether to load it.
 
 ## What differs from ChargyCore.TS
+
+This library follows ChargyCore.TS after 0.27.0: commit `1c8ce4e` and the
+comparison of the shown readings with the signed ones that came after it.
 
 - There is no evidence from WWCP points of interest (`wwcp-poi/v1`), because that
   library does not exist for Rust. A policy that needs it is refused. The trait

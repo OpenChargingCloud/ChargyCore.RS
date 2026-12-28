@@ -30,13 +30,22 @@ pub fn parse_obis(hex: &str) -> Result<String> {
     Ok(format!("{}-{}:{}.{}.{}*{}", group(0), group(1), group(2), group(3), group(4), group(5)))
 }
 
+static OBIS: LazyLock<Regex> = LazyLock::new(||
+    Regex::new(r"(([0-9]+)-)?(([0-9]+):)?(([0-9]+)\.)([0-9]+)(\.([0-9]+))?(\*([0-9]+))?").expect("valid pattern"));
+/// The groups of [`OBIS`] with the six numbers.
+const NUMBERS: [usize; 6] = [2, 4, 6, 7, 9, 11];
+
+/// Whether [`obis_to_hex`] encodes the complete text, without an ignored rest.
+pub fn is_whole_obis(obis: &str) -> bool {
+    OBIS.captures(obis).is_some_and(|groups| &groups[0] == obis
+        && NUMBERS.iter().all(|&i| groups.get(i).is_none_or(|number| number.as_str().parse::<u8>().is_ok())))
+}
+
 /// `1-0:1.17.0*255` → `0100011100ff`. Missing groups are zero.
 pub fn obis_to_hex(obis: &str) -> String {
-    static OBIS: LazyLock<Regex> = LazyLock::new(||
-        Regex::new(r"((\d+)-)?((\d+):)?((\d+)\.)(\d+)(\.(\d+))?(\*(\d+))?").expect("valid pattern"));
     match OBIS.captures(obis) {
         None => "000000000000".into(),
-        Some(groups) => [2, 4, 6, 7, 9, 11].iter().map(|&i| {
+        Some(groups) => NUMBERS.iter().map(|&i| {
             let number: u64 = groups.get(i).and_then(|m| m.as_str().parse().ok()).unwrap_or(0);
             format!("{number:02x}")
         }).collect(),

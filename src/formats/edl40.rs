@@ -13,6 +13,7 @@ use num_bigint::BigInt;
 use num_traits::ToPrimitive;
 
 use self::sml::{Entry, GetListResponse, Sml};
+use super::signed_readings::{is_missing_or, is_signed_meter, states_phenomena};
 use super::{contexts, ecdsa_profile, parsed, reading_status, verify_readings, Checked, Details, ReadingContext, Verifier};
 use crate::bytes::{from_hex, sha256, to_hex, to_int32};
 use crate::crypto::{Curve, PublicKey, Signature};
@@ -30,6 +31,7 @@ use crate::time::to_iso_string;
 pub(crate) const OBIS: &str = "1-0:1.8.0*255";
 const SIGNATURE_FORMAT: &str = "https://open.charging.cloud/contexts/EnergyMeterSignatureFormats/EDL40+json";
 const WATT_HOURS: f64 = 30.0;
+const SCALE: f64 = -3.0;
 
 mod names {
     pub const CONTRACT: [u8; 6] = [0x81, 0x82, 0x81, 0x54, 0x01, 0xff];
@@ -407,34 +409,37 @@ fn document(text: &str, data: &DataSet, key: &str) -> Value {
         "curve": null,
         "encoding": "guessed",
         "serverId": null,
-        "contractId": to_hex(&data.contract_id),
+        "contractId": null,
         "publicKey": key,
         "publicKeyFormat": "XY",
         "signedData": null,
         "hashAlgorithm": "SHA256",
     });
     update(&mut document, data, &verify_data_set(data, key));
-    if data.variant == Variant::Isa {
-        document["listNameContext"] = match &data.list_name {
-            Some(name) if *name == names::UPDATE => "UPDATE",
-            Some(name) if *name == names::STOP => "STOP",
-            _ => "START",
-        }.into();
-    }
     document
 }
 
-/// Replaces everything the document states about its verification.
+/// Replaces everything the document states about its content and verification.
 fn update(document: &mut Value, data: &DataSet, verification: &Verification) {
     document["variant"] = data.variant.as_str().into();
     document["curve"] = verification.curve.as_str().into();
     document["serverId"] = to_hex(&data.server_id).into();
+    document["contractId"] = to_hex(&data.contract_id).into();
     document["signedData"] = to_hex(&data.signed).into();
     document["hashValue"] = verification.hash.clone().into();
     document["signatureHex"] = verification.signature["value"].clone();
     document["signature"] = verification.signature.clone();
     document["pagination"] = number(data.pagination);
     document["validationStatus"] = verification.status.as_str().into();
+    if data.variant == Variant::Isa {
+        document["listNameContext"] = match &data.list_name {
+            Some(name) if *name == names::UPDATE => "UPDATE",
+            Some(name) if *name == names::STOP => "STOP",
+            _ => "START",
+        }.into();
+    } else if let Some(members) = document.as_object_mut() {
+        members.shift_remove("listNameContext");
+    }
 }
 
 pub(crate) fn verify(_: &Verifier<'_>, session: &mut Value, origin: &mut SessionOrigin) -> SessionCryptoResult {
@@ -479,7 +484,7 @@ fn verify_reading(context: ReadingContext<'_>, document: &mut Value) -> Checked 
             Ok(data) => {
                 let verification = verify_data_set(&data, &key);
                 update(document, &data, &verification);
-                if verification.status == VerificationResult::ValidSignature && !is_signed(measurement, reading, &data, &key) {
+                if verification.status == VerificationResult::ValidSignature && !is_signed(context, &data, &key) {
                     VerificationResult::InvalidMeasurement
                 } else {
                     if verification.status == VerificationResult::ValidSignature {
@@ -490,7 +495,10 @@ fn verify_reading(context: ReadingContext<'_>, document: &mut Value) -> Checked 
                 }
             }
         },
-        _ => VerificationResult::Unvalidated,
+        _ => {
+            document["validationStatus"] = VerificationResult::Unvalidated.as_str().into();
+            VerificationResult::Unvalidated
+        }
     };
     let mut result = CryptoResult::new(status);
     for key in ["hashValue", "signedData", "publicKey", "publicKeyFormat", "signature", "serverId", "variant", "curve"] {
@@ -513,10 +521,18 @@ fn verify_reading(context: ReadingContext<'_>, document: &mut Value) -> Checked 
 }
 
 /// Whether the reading and its description are those the meter signed.
-fn is_signed(measurement: &Value, reading: &Value, data: &DataSet, key: &str) -> bool {
+fn is_signed(context: ReadingContext<'_>, data: &DataSet, key: &str) -> bool {
+    let ReadingContext { measurement, reading, .. } = context;
+    let meter = to_hex(&data.server_id);
     measurement.str_at("obis") == Some(OBIS)
         && measurement.str_at("unit") == Some("kWh")
         && measurement.bool_at("alreadyScaled") == Some(true)
+        // The value is in kWh. These two describe the signed one.
+        && is_missing_or(measurement.get("unitEncoded"), WATT_HOURS)
+        && is_missing_or(measurement.get("scale"), SCALE)
+        && !states_phenomena(measurement)
+        && is_signed_meter(context.session, measurement, &meter)
+        && measurement.get("serverId").is_none_or(|shown| shown == meter.as_str())
         && measurement.get("publicKey").is_none_or(|shown| shown.as_str().is_some_and(|shown| without_spaces(shown) == key))
         && data.readings.iter().any(|signed| {
             signed.timestamp().is_ok_and(|timestamp| reading.str_at("timestamp") == Some(&timestamp))

@@ -82,6 +82,16 @@ fn key_text(key: &Value) -> Result<&str> {
     key.as_str().ok_or_else(|| crate::Error::new("EdDSA and ML-DSA public keys must use a raw string encoding."))
 }
 
+/// Whether an encoded key, as SPKI or as a point, ends with these coordinates.
+fn shows_coordinates(value: Option<&Value>, coordinates: &str) -> bool {
+    let Some(value) = value.filter(|value| !value.is_null()) else { return true };
+    let Some(text) = value.as_str().map(|text| text.split_whitespace().collect::<String>()) else { return false };
+    text.is_empty()
+        || is_hex(&text) && text.to_lowercase().ends_with(coordinates)
+        || from_base32(&text).is_ok_and(|key| to_hex(&key).ends_with(coordinates))
+        || to_hex(&from_base64(&text)).ends_with(coordinates)
+}
+
 pub(super) enum EllipticCurveKey {
     /// The point, and how the document shows it.
     Point(PublicKey, Value),
@@ -94,8 +104,14 @@ pub(super) enum EllipticCurveKey {
 pub(super) fn elliptic_curve_key(algorithm: &str, curve: Curve, key: &Value, encoding: Option<&str>) -> Result<EllipticCurveKey> {
     let Some(text) = key.as_str() else {
         return Ok(match (key.str_at("x"), key.str_at("y")) {
-            (Some(x), Some(y)) if is_public_key_xy(key) =>
-                EllipticCurveKey::Point(PublicKey::from_coordinates(curve, x, y)?.validated()?, key.clone()),
+            (Some(x), Some(y)) if is_public_key_xy(key) => {
+                let point = PublicKey::from_coordinates(curve, x, y)?;
+                // The coordinates verify the signature, but the value is what is shown.
+                if !shows_coordinates(key.get("value"), &format!("{x}{y}").to_lowercase()) {
+                    bail!("The public key value differs from its coordinates.");
+                }
+                EllipticCurveKey::Point(point.validated()?, key.clone())
+            }
             _ => EllipticCurveKey::Missing,
         });
     };
@@ -153,6 +169,8 @@ pub(crate) fn profile_key(value: &str, encodings: &[String], algorithm: &str) ->
     let elliptic = |oid, curve: Curve, hash| (Some(curve), oid, 1 + 2 * curve.field_size(), hash);
     let raw = |algorithm: RawAlgorithm| (None, algorithm.oid(), algorithm.public_key_size(), "");
     let (curve, oid, size, hash) = match algorithm {
+        "ECDSA-secp192k1" => elliptic("1.3.132.0.31", Curve::Secp192k1, "-SHA256"),
+        "ECDSA-secp192r1" => elliptic("1.2.840.10045.3.1.1", Curve::Secp192r1, "-SHA256"),
         "ECDSA-secp256r1" => elliptic("1.2.840.10045.3.1.7", Curve::Secp256r1, "-SHA256"),
         "ECDSA-secp384r1" => elliptic("1.3.132.0.34", Curve::Secp384r1, "-SHA384"),
         "ECDSA-secp521r1" => elliptic("1.3.132.0.35", Curve::Secp521r1, "-SHA512"),
@@ -227,5 +245,34 @@ mod tests {
         assert_eq!(profile_key(&point, &encodings(&["ECPoint", "hex"]), "ECDSA-secp256r1").unwrap().spki, spki);
         assert_eq!(profile_key(&point, &[], "ECDSA-secp256r1"), None);
         assert_eq!(profile_key(&spki.replace("034200041", "034200021"), &[], "ECDSA-secp256r1"), None);
+    }
+
+    #[test]
+    fn keys_of_both_192_bit_curves() {
+        let point = format!("04{}", "11".repeat(48));
+        let k1 = format!("3046301006072a8648ce3d020106052b8104001f033200{point}");
+        let r1 = format!("3049301306072a8648ce3d020106082a8648ce3d030101033200{point}");
+        for (spki, curve, other) in [(&k1, "ECDSA-secp192k1", "ECDSA-secp192r1"), (&r1, "ECDSA-secp192r1", "ECDSA-secp192k1")] {
+            assert_eq!(profile_key(spki, &[], curve), Some(ProfileKey {
+                spki: spki.clone(), verification_hex: spki.clone(), signature_algorithm: format!("{curve}-SHA256"),
+            }));
+            assert_eq!(profile_key(spki, &[], other), None);
+            // A bare point does not name its curve.
+            assert_eq!(profile_key(&point, &[], curve), None);
+        }
+    }
+
+    #[test]
+    fn the_value_of_a_key_with_coordinates() {
+        let (x, y) = ("0a".repeat(24), "ff".repeat(24));
+        let point = from_hex(&format!("04{x}{y}")).unwrap();
+        let shows = |value: Value| shows_coordinates(Some(&value), &format!("{x}{y}"));
+        assert!(shows_coordinates(None, "00"));
+        for value in [json!(null), json!(""), json!(to_hex(&point).to_uppercase()), json!(to_base64(&point)), json!(format!(" {x} {y}"))] {
+            assert!(shows(value.clone()), "{value}");
+        }
+        for value in [json!(5), json!("?"), json!(format!("{y}{x}")), json!(to_base64(&point[..48]))] {
+            assert!(!shows(value.clone()), "{value}");
+        }
     }
 }

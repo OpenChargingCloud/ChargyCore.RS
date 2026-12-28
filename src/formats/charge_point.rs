@@ -10,10 +10,11 @@
 
 use num_bigint::BigUint;
 
-use super::{contexts, ecdsa_profile, parsed, Details, ReadingContext, Verifier};
+use super::signed_readings::{is_signed_meter, replaces_signed_unit, shown_time};
+use super::{contexts, ecdsa_profile, parsed, Details, ReadingContext, Rejection, Verifier};
 use crate::bytes::{from_base64, from_hex, from_hex_prefix, sha256, sha384, sha512, to_base64, to_hex};
 use crate::crypto::{Curve, PublicKey, Signature};
-use crate::decimal::Decimal;
+use crate::decimal::{same_decimal, Decimal};
 use crate::display::groups;
 use crate::error::{bail, Result};
 use crate::i18n::I18n;
@@ -29,6 +30,8 @@ const ENERGY_ONLY: [&str; 11] = [
     "outlet", "session_id", "station_mac", "driver_info", "meter_serial", "meter_startreading", "meter_endreading",
     "total_energy", "energy_units", "start_time", "end_time",
 ];
+
+const MISMATCH: &str = "Verification_SignatureMismatch";
 
 type Period = (Option<f64>, Option<f64>);
 
@@ -242,7 +245,7 @@ fn check_session(verifier: &Verifier<'_>, session: &mut Value, origin: &mut Sess
             }
             continue;
         }
-        // The readings themselves are not signed, so only their role is told.
+        // The readings have no signature of their own, so only their role is told.
         for index in 0..count {
             measurement["values"][index]["result"] = CryptoResult::new(match index {
                 0 => VerificationResult::StartValue,
@@ -251,7 +254,49 @@ fn check_session(verifier: &Verifier<'_>, session: &mut Value, origin: &mut Sess
             }).to_json();
         }
     }
+    if status == SessionVerificationResult::ValidSignature && !mark_unsigned_readings(verifier.i18n, session, &text) {
+        origin.signature = None;
+        let mut result = SessionCryptoResult::new(SessionVerificationResult::InvalidMeasurement).with_certainty(0.0);
+        result.errors.push(verifier.i18n.error(MISMATCH, None));
+        return Ok(result);
+    }
     Ok(SessionCryptoResult::new(status).with_certainty(0.5))
+}
+
+/// Compares the readings, which are what is shown, with those of the signed
+/// text. The others become invalid. Returns whether all of them are signed.
+fn mark_unsigned_readings(i18n: &I18n, session: &mut Value, text: &str) -> bool {
+    // A signed text that is no session states no readings.
+    let signed = match crate::json::parse(text).map(|document| parse(i18n, &document)) {
+        Ok(Parsed::Record(mut record)) => record.json["chargingSessions"][0]["measurements"][0].take(),
+        _ => Value::Null,
+    };
+    let same_time = |shown: &Value, signed: &Value| {
+        let (shown, signed) = (shown.get("timestamp"), signed.get("timestamp"));
+        // Without a time both state `Invalid date`.
+        shown == signed || shown_time(shown).is_some_and(|time| Some(time) == shown_time(signed))
+    };
+    let mut unsigned = Vec::new();
+    for (measurement_index, measurement) in session.items("measurements").enumerate() {
+        let readings = measurement.items("values");
+        let is_signed = ["obis", "unit"].iter().all(|key| signed.has(key) && measurement.get(key) == signed.get(key))
+            && measurement.num_at("scale").is_some_and(|scale| signed.num_at("scale") == Some(scale))
+            && readings.len() == signed.items("values").len()
+            && is_signed_meter(session, measurement, signed.str_at("energyMeterId").unwrap_or_default())
+            && !replaces_signed_unit(measurement);
+        for (index, reading) in readings.enumerate() {
+            let same = |signed: &Value| same_decimal(reading.get("value"), signed.get("value")) && same_time(reading, signed);
+            if !is_signed || !signed.items("values").nth(index).is_some_and(same) {
+                unsigned.push((measurement_index, index));
+            }
+        }
+    }
+    for &(measurement, index) in &unsigned {
+        let result = Rejection::new(VerificationResult::InvalidMeasurement, MISMATCH, None)
+            .of(i18n, CryptoResult::new(VerificationResult::InvalidMeasurement)).result;
+        session["measurements"][measurement]["values"][index]["result"] = result.to_json();
+    }
+    unsigned.is_empty()
 }
 
 fn hash_for(algorithm: &str, text: &[u8]) -> Option<(Curve, Vec<u8>)> {
@@ -383,7 +428,8 @@ mod tests {
 
     #[test]
     fn signed_text_with_umlauts() {
-        let text = "{\"company_name\":\"Stadtwerke Köln\"}";
+        let text = signed_text(&json(RECORD).unwrap()["chargingSessions"][0]).unwrap()
+            .replacen('{', "{ \"company_name\": \"Stadtwerke Köln\",", 1);
         let private = [7; 32];
         let public = cose::ec2_public_key_for(CoseCurve::P256, &private).unwrap();
         let signature = cose::ecdsa_sign(CoseCurve::P256, &sha256(text.as_bytes()), &private).unwrap();
