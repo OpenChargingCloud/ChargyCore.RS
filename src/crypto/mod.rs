@@ -9,12 +9,13 @@
 //! COSE.RS verifies the current curves. The 192 and 224 bit curves of old
 //! meters are not part of COSE, so [`weierstrass`] verifies those.
 
+pub(crate) mod composite;
 pub mod der;
 mod ecdsa;
 mod edwards;
 mod raw;
 mod weierstrass;
 
+pub(crate) use composite::{composite_name, Composite};
 pub use ecdsa::{Curve, PublicKey, Signature};
-pub(crate) use raw::{composite_name, composite_scheme, verify_composite};
 pub use raw::RawAlgorithm;
