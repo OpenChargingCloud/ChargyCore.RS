@@ -68,8 +68,8 @@ The library does not use the network. A record that is only a link becomes
 
 ## What differs from ChargyCore.TS
 
-This library follows ChargyCore.TS after 0.27.0: commit `1c8ce4e` and the
-comparison of the shown readings with the signed ones that came after it.
+This library follows ChargyCore.TS after 0.27.0, up to commit `1d8c462`. Its texts
+in `data/i18n.json` are the ones of ChargyCore.TS.
 
 - There is no evidence from WWCP points of interest (`wwcp-poi/v1`), because that
   library does not exist for Rust. A policy that needs it is refused. The trait

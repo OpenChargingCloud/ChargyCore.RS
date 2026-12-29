@@ -102,7 +102,47 @@ impl I18n {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    use regex::Regex;
+
     use super::*;
+
+    /// The Rust sources below a folder, without their tests.
+    fn sources(folder: &Path) -> Vec<String> {
+        std::fs::read_dir(folder).unwrap().flat_map(|entry| {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                return sources(&path);
+            }
+            let source = std::fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
+            vec![source.split("#[cfg(test)]\nmod tests").next().unwrap_or_default().to_string()]
+        }).collect()
+    }
+
+    /// An unknown key is its own text, so nothing else tells that a text is missing.
+    #[test]
+    fn every_message_has_a_german_and_an_english_text() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut sources = sources(&src.join("formats"));
+        sources.extend(["chargy.rs", "detection.rs", "verification.rs"].map(|name| std::fs::read_to_string(src.join(name)).unwrap()));
+        let messages = [
+            r#"\b(?:multilanguage|multilanguage_with|localized|localized_with|invalid_format)\(\s*"([^"{]+)""#,
+            r#"\bi18n\.(?:failure|error)\([^"\n]*"([^"{]+)""#,
+            r#"\bchecks\.(?:error|require|check)\([^\n]*"([^"{]+)"\);"#,
+            r#"\bchecks\.(?:object|part)\([^\n)]*, "([^"{]+)"(?:, \d+)?\)"#,
+            r#"\((?:text|number|optional_\w+), "\w+", "([^"{]+)"\)"#,
+        ].map(|pattern| Regex::new(pattern).unwrap());
+        let keys: BTreeSet<&str> = messages.iter()
+            .flat_map(|message| sources.iter().flat_map(|source| message.captures_iter(source)))
+            .map(|found| found.get(1).unwrap().as_str())
+            .collect();
+        assert!(keys.len() > 100, "{}", keys.len());
+        let has_texts = |key: &str| ["de", "en"].iter().all(|language| DEFAULT.get(key).is_some_and(|text| text[*language].is_string()));
+        let missing: Vec<_> = keys.into_iter().filter(|key| !has_texts(key)).collect();
+        assert!(missing.is_empty(), "{missing:?}");
+    }
 
     #[test]
     fn unknown_keys_and_languages_fall_back() {

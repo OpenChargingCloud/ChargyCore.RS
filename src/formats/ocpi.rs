@@ -6,6 +6,7 @@
 
 //! Charge detail records of OCPI with signed data.
 
+use super::checks::{optional_text, Field, CHARGING_STATION, CONNECTOR, ENERGY_METER};
 use super::{alfen, bsm, contexts, ocmf};
 use crate::i18n::I18n;
 use crate::json::{json, JsonExt, Object, ObjectBuilder, Value};
@@ -38,6 +39,12 @@ impl Checks<'_> {
     fn check(&mut self, valid: bool, message: &str) {
         if !valid {
             self.errors.push(Issue::new(self.i18n.multilanguage(message), Level::High));
+        }
+    }
+
+    fn fields(&mut self, object: &Object, fields: &[Field]) {
+        for (is_valid, name, message) in fields {
+            self.check(is_valid(object.get(*name)), message);
         }
     }
 
@@ -121,7 +128,6 @@ const CHECKS: usize = 81;
 /// The container of chargeIT within OCPI 2.1.
 fn container(i18n: &I18n, document: &Value) -> Parsed {
     let Some(root) = document.as_object() else { return Parsed::Failed(failure(i18n, "No chargeIT charge transparency record", 0.0)) };
-    let is_optional = |object: &Object, name: &str| object.get(name).is_none_or(|value| value.is_string() || value.is_null());
     let mut checks = Checks { i18n, errors: Vec::new(), implied: 0 };
 
     let costs = root.obj_at("chargingCostsInfo");
@@ -149,42 +155,18 @@ fn container(i18n: &I18n, document: &Value) -> Parsed {
                 checks.check(address.str_at("street").is_some(), "MissingOrInvalidAddressStreetName");
                 checks.check(address.str_at("zipCode").is_some(), "MissingOrInvalidAddressZIPCode");
                 checks.check(address.str_at("town").is_some(), "MissingOrInvalidAddressCityName");
-                checks.check(is_optional(address, "country"), "MissingOrInvalidAddressCountryName");
+                checks.check(optional_text(address.get("country")), "MissingOrInvalidAddressCountryName");
             }
         }
     }
 
     let station = checks.part(root, "chargingStationInfo", "MissingOrInvalidChargingStationInfo", 5);
     if let Some(station) = station {
-        for (name, label, is_url) in [
-            ("manufacturer", "manufacturer", false), ("type", "type", false), ("serialNumber", "serial number", false),
-            ("controllerSoftwareVersion", "controller software version", false),
-            ("compliance", "compliance", false), ("complianceURL", "compliance URL", true),
-            ("conformity", "conformity", false), ("conformityURL", "conformity URL", true),
-            ("conformityCertificateId", "conformity certificate identification", true),
-            ("calibration", "calibration", false), ("calibrationURL", "calibration URL", true),
-            ("calibrationCertificateId", "calibration certificate identification", true),
-        ] {
-            let url = || station.str_at(name).is_none_or(|url| url.starts_with("https://"));
-            checks.check(is_optional(station, name) && (!is_url || url()), &format!("Invalid charging station {label}!"));
-        }
+        checks.fields(station, &CHARGING_STATION);
     }
-
-    for (object, fields) in [
-        ("meterInfo", &[
-            ("meterId", "MeterId"), ("manufacturer", "Manufacturer"), ("manufacturerURL", "Manufacturer"), ("model", "Manufacturer"),
-            ("modelURL", "Manufacturer"), ("firmwareVersion", "FirmwareVersion"), ("hardwareVersion", "FirmwareVersion"),
-            ("publicKey", "PublicKey"), ("publicKeyFormat", "PublicKey"), ("publicKeyEncoding", "PublicKey"),
-            ("signatureFormat", "PublicKey"), ("signatureEncoding", "PublicKey"),
-        ][..]),
-        ("connectorInfo", &[("type", "MeterId"), ("losses", "MeterId")]),
-    ] {
-        let Some(object) = root.obj_at(object) else { continue };
-        for (name, label) in fields {
-            if !is_optional(object, name) {
-                let message = i18n.multilanguage_with(&format!("MissingOrInvalid_SignedMeterValue_MeterInfo_{label}P"), "1");
-                checks.errors.push(Issue::new(message, Level::High));
-            }
+    for (name, fields) in [("meterInfo", &ENERGY_METER[..]), ("connectorInfo", &CONNECTOR)] {
+        if let Some(info) = root.obj_at(name) {
+            checks.fields(info, fields);
         }
     }
 

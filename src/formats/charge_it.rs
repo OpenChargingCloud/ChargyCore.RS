@@ -8,7 +8,7 @@
 //! well. It describes the charging station and carries the signed values of an
 //! EMH, BSM or Alfen meter. The first version has no format identifier.
 
-use super::checks::{number, optional_list, optional_text, optional_url, text, Checks, Field};
+use super::checks::{number, optional_list, optional_text, text, Checks, Field, CHARGING_STATION, CONNECTOR, ENERGY_METER};
 use super::{alfen, bsm, contexts, parsed};
 use crate::decimal::Decimal;
 use crate::error::Result;
@@ -376,45 +376,12 @@ fn check_later_version(checks: &mut Checks<'_>, document: &Value) {
         }
     }
     if let Some(info) = checks.object(document, "chargingStationInfo", 5, "MissingOrInvalidChargingStationInfo") {
-        checks.fields(info, &[
-            (optional_text, "manufacturer", "Invalid charging station manufacturer!"),
-            (optional_text, "type", "Invalid charging station type!"),
-            (optional_text, "serialNumber", "Invalid charging station serial number!"),
-            (optional_text, "controllerSoftwareVersion", "Invalid charging station controller software version!"),
-            (optional_text, "compliance", "Invalid charging station compliance!"),
-            (optional_url, "complianceURL", "Invalid charging station compliance URL!"),
-            (optional_text, "conformity", "Invalid charging station conformity!"),
-            (optional_url, "conformityURL", "Invalid charging station conformity URL!"),
-            (optional_url, "conformityCertificateId", "Invalid charging station conformity certificate identification!"),
-            (optional_text, "calibration", "Invalid charging station calibration!"),
-            (optional_url, "calibrationURL", "Invalid charging station calibration URL!"),
-            (optional_url, "calibrationCertificateId", "Invalid charging station calibration certificate identification!"),
-        ]);
+        checks.fields(info, &CHARGING_STATION);
     }
-    if let Some(info) = document.get("meterInfo").filter(|info| info.is_object()) {
-        const MANUFACTURER: &str = "MissingOrInvalid_SignedMeterValue_MeterInfo_ManufacturerP";
-        const FIRMWARE: &str = "MissingOrInvalid_SignedMeterValue_MeterInfo_FirmwareVersionP";
-        const PUBLIC_KEY: &str = "MissingOrInvalid_SignedMeterValue_MeterInfo_PublicKeyP";
-        checks.fields(info, &[
-            (optional_text, "meterId", "MissingOrInvalid_SignedMeterValue_MeterInfo_MeterIdP"),
-            (optional_text, "manufacturer", MANUFACTURER),
-            (optional_text, "manufacturerURL", MANUFACTURER),
-            (optional_text, "model", MANUFACTURER),
-            (optional_text, "modelURL", MANUFACTURER),
-            (optional_text, "firmwareVersion", FIRMWARE),
-            (optional_text, "hardwareVersion", FIRMWARE),
-            (optional_text, "publicKey", PUBLIC_KEY),
-            (optional_text, "publicKeyFormat", PUBLIC_KEY),
-            (optional_text, "publicKeyEncoding", PUBLIC_KEY),
-            (optional_text, "signatureFormat", PUBLIC_KEY),
-            (optional_text, "signatureEncoding", PUBLIC_KEY),
-        ]);
-    }
-    if let Some(info) = document.get("connectorInfo").filter(|info| info.is_object()) {
-        checks.fields(info, &[
-            (optional_text, "type", "MissingOrInvalid_SignedMeterValue_MeterInfo_MeterIdP"),
-            (optional_text, "losses", "MissingOrInvalid_SignedMeterValue_MeterInfo_MeterIdP"),
-        ]);
+    for (name, fields) in [("meterInfo", &ENERGY_METER[..]), ("connectorInfo", &CONNECTOR)] {
+        if let Some(info) = document.get(name).filter(|info| info.is_object()) {
+            checks.fields(info, fields);
+        }
     }
     if let Some(costs) = document.get("totalCosts").filter(|costs| costs.is_object()) {
         checks.require(number(costs.get("total")), "Missing or invalid total costs within the charging costs!");
@@ -523,6 +490,27 @@ mod tests {
         document["signedMeterValues"][1]["measuredValue"]["scale"] = 3.into();
         let result = failure(&document);
         assert_eq!(result.errors[0].code.as_deref(), Some("InconsistentSignedMeterValueUnits"));
+    }
+
+    #[test]
+    fn errors_name_the_reading() {
+        for (part, member, key) in [
+            ("", "signature", "MissingOrInvalid_SignedMeterValue_SignatureP"),
+            ("", "measurand", "MissingOrInvalid_SignedMeterValue_MeasurandP"),
+            ("/measuredValue", "scale", "MissingOrInvalid_SignedMeterValue_MeasuredValue_ScaleP"),
+            ("/measuredValue/timestampLocal", "seasonOffset", "MissingOrInvalidMeasuredValueTimestampSeasonOffsetP"),
+            ("/additionalInfo/indexes", "logBook", "MissingOrInvalid_SignedMeterValue_AdditionalInformation_Indexes_LogBookP"),
+        ] {
+            let mut document = json(EMH).unwrap();
+            let part = format!("/signedMeterValues/1{part}");
+            document.pointer_mut(&part).unwrap().as_object_mut().unwrap().remove(member).unwrap();
+            let i18n = I18n::new(["de", "en"]);
+            let Parsed::Failed(result) = parse(&i18n, &document) else { panic!("{key}") };
+            assert_eq!(result.errors.len(), 1, "{key}");
+            let message = &result.errors[0].message;
+            assert_eq!(message, &i18n.multilanguage_with(key, "2"));
+            assert!(message["de"].as_str().unwrap().contains('2') && message["de"] != message["en"], "{message:?}");
+        }
     }
 
     #[test]
