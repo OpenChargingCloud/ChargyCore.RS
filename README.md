@@ -1,6 +1,8 @@
 # ChargyCore.RS
 
-[![CI](https://github.com/OpenChargingCloud/ChargyCore.RS/actions/workflows/ci.yml/badge.svg)](https://github.com/OpenChargingCloud/ChargyCore.RS/actions/workflows/ci.yml)
+<!-- Only pushes: the macOS run that ci.yml starts is cancelled when no runner is free, which would read as failing. -->
+[![CI](https://github.com/OpenChargingCloud/ChargyCore.RS/actions/workflows/ci.yml/badge.svg?event=push)](https://github.com/OpenChargingCloud/ChargyCore.RS/actions/workflows/ci.yml?query=event%3Apush)
+[![Nightly](https://github.com/OpenChargingCloud/ChargyCore.RS/actions/workflows/nightly.yml/badge.svg)](https://github.com/OpenChargingCloud/ChargyCore.RS/actions/workflows/nightly.yml)
 
 Verifies the charge transparency records of electric vehicle charging: the
 signed meter values that a driver receives with an invoice, as required by the

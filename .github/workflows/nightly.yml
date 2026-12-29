@@ -1,0 +1,163 @@
+name: Nightly
+
+# The counterpart to ci.yml, for what changes without a commit here: the
+# libraries we take from the master branch of their repositories, new releases
+# on crates.io, new security advisories, new stable Rust versions and new runner
+# images.
+#
+# Scheduled workflows only run on the default branch, and GitHub disables them
+# after 60 days without any repository activity. If this stops reporting, that is
+# the first thing to check.
+on:
+  schedule:
+    # 03:07 UTC, between ChargyGUI.TS and ChargyCore.NET. Not on the hour:
+    # GitHub's scheduler is busiest then.
+    - cron: '7 3 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # The tests of ci.yml with the packages of the lock file. A red here is a
+  # regression, or a new Rust version that warns about something.
+  full-suite:
+    name: Test (${{ matrix.os }}, Rust ${{ matrix.rust }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest,  rust: stable }
+          - { os: ubuntu-latest,  rust: 1.89.0 }
+          - { os: windows-latest, rust: stable }
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.rust }}
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check with warnings denied
+        run: cargo check --all-targets --locked
+        env:
+          RUSTFLAGS: -D warnings
+
+      - name: Run unit and integration tests
+        run: cargo test --release --locked
+
+      - name: Build rustdoc with warnings denied
+        run: cargo doc --no-deps --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+  # The newest commits of our own libraries. The lock file pins them, so ci.yml
+  # does not notice a breaking change over there. Fatal, as in ChargyCore.NET.
+  newest-siblings:
+    name: Newest MetrologicalCBOR.RS and COSE.RS
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Take their newest commits
+        shell: bash
+        run: |
+          cargo update metrological-cbor vanaheimr-cose
+          {
+            echo '## Commits of the libraries'
+            echo
+            echo '```'
+            grep -A2 -E '^name = "(metrological-cbor|vanaheimr-cose)"' Cargo.lock
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Run unit and integration tests
+        run: cargo test --release --locked
+
+  # The newest release of every package that Cargo.toml permits. Informational:
+  # a red here means that somebody else published something.
+  floating-dependencies:
+    name: Newest permitted dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Update all packages
+        shell: bash
+        run: |
+          {
+            echo '## Packages newer than in the lock file'
+            echo
+            echo '```'
+            CARGO_TERM_COLOR=never cargo update 2>&1
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Run unit and integration tests
+        run: cargo test --release --locked
+
+  # Security advisories for the packages in the lock file. Informational: they
+  # are published any day, and some have no fix for a long time.
+  audit:
+    name: Security advisories
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      # Also keeps the installed cargo-audit.
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+
+      - name: Audit
+        shell: bash
+        run: |
+          status=0
+          cargo audit --color never > audit.txt 2>&1 || status=$?
+          cat audit.txt
+          {
+            echo '## cargo audit'
+            echo
+            echo '```'
+            cat audit.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
