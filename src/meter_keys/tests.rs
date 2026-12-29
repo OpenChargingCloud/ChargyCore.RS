@@ -333,7 +333,7 @@ fn proofs_belong_to_one_session() {
     let rejected = outcome("invalid-evidence", "proof-rejected");
     let ambiguous = outcome("invalid-evidence", "ambiguous-session");
 
-    assert_eq!(checks(&verifier, &record(one.clone(), &wrapper(""))), [rejected.clone()]);
+    assert_eq!(checks(&verifier, &record(one.clone(), &wrapper(""))), std::slice::from_ref(&rejected));
     // The signature of the proof covers its text, not only the numbers in it.
     let texts = (r#"{"@context":"example","amount":1.50}"#.to_string(), Some(r#"{"n":2.50}"#.to_string()));
     assert_eq!(*verifier.seen.lock().unwrap(), [texts]);
@@ -344,7 +344,7 @@ fn proofs_belong_to_one_session() {
     assert_eq!(checks(&verifier, &record(two.clone(), &wrapper(r#","sessionId":"b""#))), [json!(["unsupported", []]), rejected.clone()]);
     assert_eq!(checks(&verifier, &record(json!([session("a"), session("a")]), &wrapper(r#","sessionId":"a""#))),
         [ambiguous.clone(), ambiguous.clone()]);
-    assert_eq!(checks(&verifier, &record(one.clone(), r#","publicKeyEvidence":{}"#)), [ambiguous.clone()]);
+    assert_eq!(checks(&verifier, &record(one.clone(), r#","publicKeyEvidence":{}"#)), std::slice::from_ref(&ambiguous));
     assert_eq!(checks(&verifier, &record(two, r#","publicKeyEvidence":[]"#)), [ambiguous.clone(), ambiguous]);
     assert_eq!(checks(&verifier, &record(one.clone(), r#","publicKeyEvidence":["{\"@context\":\"example\"}"]"#)), [rejected]);
     assert_eq!(checks(&verifier, &record(one.clone(), r#","publicKeyEvidence":[{"@context":"x"}]"#)),

@@ -400,7 +400,7 @@ mod tests {
     #[test]
     fn archive_with_and_without_its_key() {
         let archive = InputFile::new("payload.tar.bz2", ARCHIVE);
-        assert_eq!(status(&[archive.clone()]), SessionVerificationResult::PublicKeyNotFound);
+        assert_eq!(status(std::slice::from_ref(&archive)), SessionVerificationResult::PublicKeyNotFound);
         assert_eq!(status(&[archive, InputFile::new("0024b1000002e300_2.pem", KEY)]), SessionVerificationResult::ValidSignature);
     }
 

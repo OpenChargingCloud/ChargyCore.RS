@@ -39,7 +39,7 @@ pub(super) fn raw_bytes(text: &str, encoding: Option<&str>) -> Result<Vec<u8>> {
         None | Some("base64") => return Ok(from_base64(text)),
         Some(other) => bail!("Unsupported raw key encoding '{other}'."),
     }
-    if !is_hex(text) || text.len() % 2 != 0 {
+    if !is_hex(text) || !text.len().is_multiple_of(2) {
         bail!("Raw hexadecimal key data is malformed.");
     }
     from_hex(text)

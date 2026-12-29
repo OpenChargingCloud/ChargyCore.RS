@@ -68,7 +68,7 @@ impl Validator {
     fn is_intrinsic(&self, (name, value): &(super::document::Name, String)) -> Result<bool> {
         if &*name.ns == XSI {
             let is_valid = match name.local.as_str() {
-                "schemaLocation" => tokens(value).count() % 2 == 0,
+                "schemaLocation" => tokens(value).count().is_multiple_of(2),
                 "nil" => !matches!(super::document::collapse(value).as_str(), "true" | "1"),
                 "type" | "noNamespaceSchemaLocation" => true,
                 _ => false,

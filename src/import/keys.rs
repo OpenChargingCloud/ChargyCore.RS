@@ -47,7 +47,7 @@ pub(crate) fn key_id_from_file_name(path: &str) -> String {
 fn is_hex_key_file(name: &str, hex: &str) -> bool {
     let name = name.to_lowercase();
     ["publickey", "public-key", "public_key"].iter().any(|part| name.contains(part))
-        && hex.len() >= 80 && hex.len() % 2 == 0 && hex.starts_with("30") && is_hex(hex)
+        && hex.len() >= 80 && hex.len().is_multiple_of(2) && hex.starts_with("30") && is_hex(hex)
 }
 
 /// `None` when the file is no public key at all.

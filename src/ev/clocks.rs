@@ -274,10 +274,10 @@ fn verify_series(session: &Session<'_>, series: &Value, values: &[Value], series
 
     let mut offsets = values.iter().filter_map(|sample| duration(sample, "offset"));
     let first = offsets.next();
-    let last = offsets.last().or_else(|| first.clone());
+    let last = offsets.next_back().or_else(|| first.clone());
     let drift = first.as_ref().zip(last.as_ref()).filter(|_| values.len() >= 2).map(|(first, last)| last.minus(first));
     let mut times = values.iter().filter_map(|sample| instant(sample, "timestamp"));
-    let elapsed = times.next().and_then(|first| Some(times.last()? - first)).filter(|elapsed| *elapsed > 0);
+    let elapsed = times.next().and_then(|first| Some(times.next_back()? - first)).filter(|elapsed| *elapsed > 0);
     let rate = drift.as_ref().zip(elapsed).and_then(|(drift, elapsed)| {
         let parts_per_million = drift.divided_by(&elapsed.into()).ok()?.times(&1_000_000i64.into());
         Some(format!("{} ppm", parts_per_million.round_places(3, Rounding::HalfUp)))

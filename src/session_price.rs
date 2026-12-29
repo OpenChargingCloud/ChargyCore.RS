@@ -120,7 +120,7 @@ pub fn compare_price_rates(context: &SessionPriceContext, rates: Option<&GrossPr
         (PriceRateStatus::Missing, "No signed OCMF tariff text".into())
     } else if let Some(rates) = rates {
         context.tariff_texts.iter().flat_map(|text| text.split('|')).find_map(|tariff| difference(tariff, rates).transpose())
-            .unwrap_or_else(|| Ok((PriceRateStatus::RatesMatch, "Declared gross currency and unconditional rates match the original start \
+            .unwrap_or(Ok((PriceRateStatus::RatesMatch, "Declared gross currency and unconditional rates match the original start \
                 tariff texts; billing quantities, rounding and customer consent are separate")))
             .map_or_else(|e| (PriceRateStatus::Unsupported, e.to_string()), |(status, detail)| (status, detail.into()))
     } else {

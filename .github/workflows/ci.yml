@@ -54,6 +54,26 @@ jobs:
       - name: Run unit and integration tests
         run: cargo test --release
 
+  clippy:
+    name: Clippy
+    if: ${{ !inputs.macos }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # A fixed version, since every Rust release brings new lints. They would
+      # fail a push that has nothing to do with them.
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.1
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run Clippy with warnings denied
+        run: cargo clippy --all-targets --locked -- -D warnings
+
   lint-and-docs:
     name: Docs & Package
     if: ${{ !inputs.macos }}

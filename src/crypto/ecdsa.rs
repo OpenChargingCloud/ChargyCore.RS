@@ -122,7 +122,7 @@ fn hex(text: &str) -> Result<Vec<u8>> {
     if !text.bytes().all(|b| b.is_ascii_hexdigit()) {
         bail!("Value is not valid hexadecimal data.");
     }
-    from_hex(&if text.len() % 2 == 0 { text.to_string() } else { format!("0{text}") })
+    from_hex(&if text.len().is_multiple_of(2) { text.to_string() } else { format!("0{text}") })
 }
 
 fn left_pad(bytes: &[u8], length: usize) -> Result<Vec<u8>> {

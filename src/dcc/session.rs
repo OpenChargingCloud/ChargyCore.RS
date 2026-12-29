@@ -104,7 +104,7 @@ fn observe(session: &Value) -> ([Vec<Decimal>; 4], Option<(Decimal, Decimal)>) {
         let value = quantity.base_value();
         match quantity.unit() {
             // Only the size of currents and powers matters, not their direction.
-            Some(known) if known == unit => observed[index].push(if index % 2 == 0 { value.abs() } else { value }),
+            Some(known) if known == unit => observed[index].push(if index.is_multiple_of(2) { value.abs() } else { value }),
             Some(Unit::Celsius) if unit == Unit::Kelvin => observed[index].push(kelvin(&value)),
             _ => {}
         }

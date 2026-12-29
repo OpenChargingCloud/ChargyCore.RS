@@ -18,6 +18,7 @@ use crate::i18n::{I18n, Text};
 use crate::json::{json, number, number_to_string, text_of, JsonExt, ObjectBuilder, Value};
 use crate::model::{Issue, Level, Parsed, SessionCryptoResult, SessionVerificationResult};
 use crate::time::to_iso_string;
+use std::cmp::Ordering;
 
 /// Checks of two meter values.
 const CHECKS: usize = 2 * 39;
@@ -260,7 +261,9 @@ fn compare_order(checks: &mut Checks<'_>, previous: &Value, value: &Value) -> Re
             let end = digits.find(|c: char| !c.is_ascii_digit()).unwrap_or(digits.len());
             (prefix.to_string(), digits[..end].parse::<f64>().unwrap_or(f64::NAN))
         });
-        let follows = previous.is_empty() || matches!((parts(previous), parts(id)), (Some(a), Some(b)) if a.0 == b.0 && !(a.1 >= b.1));
+        // A counter without digits is not a number and has no order.
+        let rises = |a: f64, b: f64| matches!(a.partial_cmp(&b), Some(Ordering::Less) | None);
+        let follows = previous.is_empty() || matches!((parts(previous), parts(id)), (Some(a), Some(b)) if a.0 == b.0 && rises(a.1, b.1));
         checks.require(follows, "Inconsistent_SignedMeterValue_MeasurementIdP");
     }
     let time = |value: &Value| value.str_at("time").unwrap_or_default().to_string();

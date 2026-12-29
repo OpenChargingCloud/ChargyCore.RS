@@ -405,8 +405,8 @@ impl Schema {
                 if !facets.patterns.is_empty() && !facets.patterns.iter().any(|pattern| pattern.is_match(value))
                     || !facets.values.is_empty() && !facets.values.iter().any(|allowed| allowed == value)
                     || facets.min_length.is_some_and(|min| length < min)
-                    || facets.min.is_some_and(|min| !(number() >= min))
-                    || facets.max.is_some_and(|max| !(number() <= max)) {
+                    || !facets.min.is_none_or(|min| number() >= min)
+                    || !facets.max.is_none_or(|max| number() <= max) {
                     bail!("'{value}' is not allowed");
                 }
                 Ok(())
@@ -472,7 +472,7 @@ pub fn is_date(text: &str, with_time: bool) -> bool {
 pub fn is_base64(text: &str) -> bool {
     let text: String = document::tokens(text).collect();
     let body = text.trim_end_matches('=');
-    text.len() % 4 == 0 && text.len() - body.len() <= 2 && body.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
+    text.len().is_multiple_of(4) && text.len() - body.len() <= 2 && body.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
 }
 
 fn is_valid(name: &str, value: &str) -> bool {

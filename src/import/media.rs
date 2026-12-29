@@ -142,6 +142,7 @@ fn decode_picture(data: &[u8]) -> Option<image::GrayImage> {
 fn render_svg(data: &[u8]) -> Option<image::GrayImage> {
     use resvg::{tiny_skia, usvg};
     // By default a drawing could make this read any file of the computer.
+    #[allow(clippy::needless_update)] // There is a font resolver too, when another crate enables the texts of usvg.
     let resolvers = usvg::Resolvers {
         image_href: usvg::ImageHrefResolver {
             resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
@@ -204,8 +205,8 @@ fn pdf_attachments(data: &[u8]) -> Vec<(String, Vec<u8>)> {
             break;
         }
         let list = |key: &[u8]| node.get(key).ok().and_then(|o| document.dereference(o).ok()).and_then(|(_, o)| o.as_array().ok());
-        for pair in list(b"Names").into_iter().flat_map(|names| names.chunks_exact(2)) {
-            attachments.extend(attachment(&document, &pair[1]));
+        for [_, file] in list(b"Names").into_iter().flat_map(|names| names.as_chunks::<2>().0) {
+            attachments.extend(attachment(&document, file));
         }
         for kid in list(b"Kids").into_iter().flatten().rev() {
             pending.extend(document.dereference(kid).ok().and_then(|(_, kid)| kid.as_dict().ok()));

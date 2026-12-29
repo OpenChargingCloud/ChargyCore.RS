@@ -26,7 +26,7 @@ pub fn to_hex(bytes: &[u8]) -> String {
 /// Strict decoder. White space is ignored.
 pub fn from_hex(hex: &str) -> Result<Vec<u8>> {
     let clean: Vec<u8> = hex.chars().filter(|c| !c.is_whitespace()).map(|c| u8::try_from(c).unwrap_or(0xff)).collect();
-    if clean.len() % 2 != 0 {
+    if !clean.len().is_multiple_of(2) {
         bail!("Hex strings must have even length!");
     }
     let nibble = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
@@ -42,7 +42,7 @@ pub fn is_hex(text: &str) -> bool {
 /// characters that are no digits count as zero, an odd last one is dropped.
 pub fn from_hex_lossy(hex: &str) -> Vec<u8> {
     let chars: Vec<char> = hex.chars().collect();
-    chars.chunks_exact(2).map(|pair| match (pair[0].to_digit(16), pair[1].to_digit(16)) {
+    chars.as_chunks::<2>().0.iter().map(|[high, low]| match (high.to_digit(16), low.to_digit(16)) {
         (Some(high), Some(low)) => (high << 4 | low) as u8,
         (Some(high), None) => high as u8,
         _ => 0,
@@ -52,9 +52,9 @@ pub fn from_hex_lossy(hex: &str) -> Vec<u8> {
 /// Hexadecimal text as `Buffer.from(text, "hex")` reads it: everything from the
 /// first pair on that is no number is ignored.
 pub fn from_hex_prefix(hex: &str) -> Vec<u8> {
-    hex.as_bytes().chunks_exact(2).map_while(|pair| {
+    hex.as_bytes().as_chunks::<2>().0.iter().map_while(|&[high, low]| {
         let digit = |c: u8| (c as char).to_digit(16);
-        Some((digit(pair[0])? << 4 | digit(pair[1])?) as u8)
+        Some((digit(high)? << 4 | digit(low)?) as u8)
     }).collect()
 }
 
