@@ -1,4 +1,4 @@
-# ChargyCore.RS
+# ChargyCore for Rust
 
 <!-- Only pushes: the macOS run that ci.yml starts is cancelled when no runner is free, which would read as failing. -->
 [![CI](https://github.com/OpenChargingCloud/ChargyCore.RS/actions/workflows/ci.yml/badge.svg?event=push)](https://github.com/OpenChargingCloud/ChargyCore.RS/actions/workflows/ci.yml?query=event%3Apush)
