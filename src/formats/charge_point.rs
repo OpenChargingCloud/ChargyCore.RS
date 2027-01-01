@@ -185,7 +185,7 @@ fn record(document: &Value, info: &Value, session: Period, energy: Period, with_
 
 /// The signed text. Records of older versions store it as Latin-1, which is
 /// no valid UTF-8 as soon as it matters.
-fn signed_text(session: &Value) -> Result<String> {
+pub(crate) fn signed_text(session: &Value) -> Result<String> {
     let base64: String = session.str_at("original").unwrap_or_default().split_ascii_whitespace().collect();
     let bytes = from_base64(&base64);
     // A damaged text must not count as the original one.
@@ -194,6 +194,11 @@ fn signed_text(session: &Value) -> Result<String> {
         bail!("The signed text is not correctly encoded.");
     }
     Ok(String::from_utf8(bytes).unwrap_or_else(|latin1| latin1.as_bytes().iter().copied().map(char::from).collect()))
+}
+
+/// A byte order mark is part of what was signed, but not of the JSON.
+pub(crate) fn without_byte_order_mark(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
 }
 
 pub(crate) fn verify(verifier: &Verifier<'_>, session: &mut Value, origin: &mut SessionOrigin) -> SessionCryptoResult {
@@ -267,7 +272,7 @@ fn check_session(verifier: &Verifier<'_>, session: &mut Value, origin: &mut Sess
 /// text. The others become invalid. Returns whether all of them are signed.
 fn mark_unsigned_readings(i18n: &I18n, session: &mut Value, text: &str) -> bool {
     // A signed text that is no session states no readings.
-    let signed = match crate::json::parse(text).map(|document| parse(i18n, &document)) {
+    let signed = match crate::json::parse(without_byte_order_mark(text)).map(|document| parse(i18n, &document)) {
         Ok(Parsed::Record(mut record)) => record.json["chargingSessions"][0]["measurements"][0].take(),
         _ => Value::Null,
     };
@@ -434,7 +439,9 @@ mod tests {
         let public = cose::ec2_public_key_for(CoseCurve::P256, &private).unwrap();
         let signature = cose::ecdsa_sign(CoseCurve::P256, &sha256(text.as_bytes()), &private).unwrap();
         let latin1: Vec<u8> = text.chars().map(|c| c as u8).collect();
-        for original in [text.as_bytes(), &latin1] {
+        let marked = format!("\u{feff}{text}");
+        let marked_signature = cose::ecdsa_sign(CoseCurve::P256, &sha256(marked.as_bytes()), &private).unwrap();
+        for (original, signature) in [(text.as_bytes(), &signature), (&latin1, &signature), (marked.as_bytes(), &marked_signature)] {
             let mut record = json(RECORD).unwrap();
             record["publicKeys"][0]["algorithm"] = "secp256r1".into();
             record["publicKeys"][0]["value"] = to_hex(&public).into();

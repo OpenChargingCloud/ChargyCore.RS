@@ -13,9 +13,8 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::bytes::from_base64;
 use crate::error::{bail, Result};
-use crate::formats::reading_status;
+use crate::formats::{charge_point, reading_status};
 use crate::ev::control_pilot_events;
 use crate::json::{self, json, JsonExt, Value};
 use crate::model::{text_enum, Record, Session, SessionVerificationResult, SignatureMaterial, VerificationResult};
@@ -305,8 +304,8 @@ fn signed_time(text: Option<&str>) -> Option<i64> {
 /// Station and end of a session, as far as the signed original of a ChargePoint
 /// station confirms them. The record around it could state something else.
 fn signed_session_scope(session: Session<'_>) -> Option<(String, i64)> {
-    let original: String = from_base64(session.json.str_at("original")?).into_iter().map(char::from).collect();
-    let original = json::parse_without_duplicate_keys(&original).ok().filter(Value::is_object)?;
+    let original = charge_point::signed_text(session.json).ok()?;
+    let original = json::parse_without_duplicate_keys(charge_point::without_byte_order_mark(&original)).ok().filter(Value::is_object)?;
     let info = original.get("additional_info").filter(|info| info.is_object());
     let signed = info.unwrap_or(&original);
     let mac = signed.str_at("station_mac").filter(|mac| !mac.is_empty())?;

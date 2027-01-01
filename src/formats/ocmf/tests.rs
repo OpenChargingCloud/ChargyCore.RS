@@ -384,6 +384,21 @@ fn outdated_curves_get_a_warning() {
     assert_eq!(status(&shown["y"], &shown["x"]), crate::model::VerificationResult::InvalidPublicKey);
 }
 
+/// The tariff text stays when the key of the meter is a file of its own.
+#[test]
+fn record_details_beside_a_key_file() {
+    let document = InputFile::new("a.ocmf", include_str!("../../../tests/fixtures/OCMF/BET_TariffTextExtension/001/001-01.ocmf"));
+    let key = InputFile::new("publicKey.txt", include_str!("../../../tests/fixtures/OCMF/BET_TariffTextExtension/publicKey.txt"));
+    let ocmf = |files: &[InputFile]| {
+        let Outcome::Record(record) = Chargy::new(["en"]).verify(files) else { panic!("expected a record") };
+        record.json["ocmf"].clone()
+    };
+    let alone = ocmf(std::slice::from_ref(&document));
+    assert!(alone["tariffText"].is_string());
+    assert_eq!(ocmf(&[document.clone(), key.clone()]), alone);
+    assert_eq!(ocmf(&[key, document]), alone);
+}
+
 #[test]
 fn details_of_a_reading() {
     let text = include_str!("../../../tests/fixtures/OCMF/OCMF-Testdata-01.ocmf");
