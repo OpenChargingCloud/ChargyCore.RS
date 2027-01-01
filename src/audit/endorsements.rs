@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2018-2026 GraphDefined GmbH <achim.friedland@graphdefined.com>
+ * Copyright (c) 2018-2027 GraphDefined GmbH <achim.friedland@graphdefined.com>
  * This file is part of ChargyCore <https://github.com/OpenChargingCloud/ChargyCore.RS>
  * SPDX-License-Identifier: AGPL-3.0-only
  */
