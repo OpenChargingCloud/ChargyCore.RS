@@ -54,6 +54,27 @@ jobs:
       - name: Run unit and integration tests
         run: cargo test --release
 
+  no-default-features:
+    # For programs that switch off "pdf" and "qr-codes".
+    name: No default features
+    if: ${{ !inputs.macos }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check with warnings denied
+        run: cargo check --all-targets --no-default-features --locked
+        env:
+          RUSTFLAGS: -D warnings
+
+      - name: Run unit and integration tests
+        run: cargo test --release --no-default-features --locked
+
   clippy:
     name: Clippy
     if: ${{ !inputs.macos }}
