@@ -153,4 +153,15 @@ mod tests {
         assert_eq!(i18n.multilanguage("no such key")["fr"], "no such key");
         assert_eq!(I18n::new(Vec::<String>::new()).localized("from"), "from");
     }
+
+    #[test]
+    fn messages_with_a_parameter() {
+        let dictionary = crate::json::parse(r#"{"hello %p":{"de":"Hallo %p %p","en":"Hello %p"}}"#).unwrap();
+        let i18n = I18n::with_dictionary(dictionary.as_object().unwrap().clone(), ["fr", "de"]);
+        let text = i18n.multilanguage_with("hello %p", "$& %p");
+        assert_eq!((text["en"].as_str(), text["de"].as_str(), text["fr"].as_str()),
+                   (Some("Hello $& %p"), Some("Hallo $& %p %p"), Some("Hallo $& %p %p")));
+        assert_eq!(i18n.localized_with("hello %p", "Welt"), "Hallo Welt %p");
+        assert_eq!(i18n.multilanguage_with("bye %p", "x")["de"], "bye x");
+    }
 }

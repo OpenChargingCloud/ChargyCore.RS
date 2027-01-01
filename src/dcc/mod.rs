@@ -124,4 +124,6 @@ pub(crate) fn is_certificate_mcbor(data: &[u8]) -> bool {
 }
 
 #[cfg(test)]
+mod certificate_tests;
+#[cfg(test)]
 mod tests;

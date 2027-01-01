@@ -497,4 +497,91 @@ mod tests {
         assert_eq!(record.json["chargingSessions"][0]["totalCosts"]["total"], 900);
         assert_eq!(record.origins[0].unsigned_costs.iter().copied().collect::<Vec<_>>(), ["chargingTariffs", "totalCosts"]);
     }
+
+    #[test]
+    fn readings_between_start_and_end() {
+        let record = record(include_str!("../../tests/fixtures/alfen/ALFEN-Testdata-05_1_9MWh_8Intermediates_SAFEXMLContainer.xml"));
+        // 1.9 MWh in one session.
+        assert_eq!(session_status(&record), "InplausibleMeasurement");
+        assert_eq!(statuses(&record), [ValidSignature; 10]);
+        // Each of them has to be valid, not only the first and the last one.
+        for index in 0..10 {
+            let mut changed = record.json.clone();
+            changed["chargingSessions"][0]["measurements"][0]["values"][index]["value"] = "1".into();
+            let changed = super::super::testing::record(&changed.to_string());
+            assert_eq!(session_status(&changed), "InvalidSignature", "{index}");
+            assert_eq!(statuses(&changed).iter().filter(|status| **status == ValidSignature).count(), 9, "{index}");
+        }
+    }
+
+    #[test]
+    fn what_cannot_be_a_reading_of_this_meter() {
+        // More than a signed 64-bit integer can hold.
+        let mut json = record(LINES).json;
+        json["chargingSessions"][0]["measurements"][0]["values"][0]["value"] = "18446744073709551615".into();
+        assert_eq!(statuses(&record(&json.to_string())), [VerificationResult::InvalidMeasurement, ValidSignature]);
+
+        // Both signatures are valid, but the energy is negative.
+        let reversed = record(&LINES.trim().lines().rev().collect::<Vec<_>>().join("\n"));
+        assert_eq!(statuses(&reversed), [ValidSignature, ValidSignature]);
+        assert_eq!(session_status(&reversed), "InplausibleMeasurement");
+    }
+
+    /// The same data sets in a container with this price, which no meter signs.
+    fn priced(total: i32) -> InputFile {
+        let values: Vec<Value> = LINES.trim().lines().map(|line| json!({ "@context": "ALFEN", "payload": line })).collect();
+        InputFile::new("session.chargy", json!({
+            "placeInfo": {
+                "evseId": "DE*BDO*74778874*1", "geoLocation": { "lat": 48, "lon": 10 },
+                "address": { "street": "Test", "zipCode": "12345", "town": "Test" },
+            },
+            "signedMeterValues": values, "chargingTariffs": [{ "@id": "T1" }], "chargingPeriods": [{ "tariffId": "T1" }],
+            "totalCosts": { "currency": "EUR", "total": total }, "costEvidence": { "verification": "valid", "meterSignature": "covered" },
+        }).to_string())
+    }
+
+    #[test]
+    fn valid_signatures_do_not_verify_a_price() {
+        use crate::session_checks::cost_evidence;
+        let evidence = |source: &str, signature: &str, field: &str| json!({
+            "field": field, "source": source, "meterSignature": signature, "verification": "not-evaluated",
+        });
+        for total in [1, 900] {
+            let Outcome::Record(record) = Chargy::new(["en"]).verify(&[priced(total)]) else { panic!("no record") };
+            assert_eq!(statuses(&record), [ValidSignature, ValidSignature]);
+            assert_eq!(session(&record)["totalCosts"]["total"], total);
+            assert_eq!(cost_evidence(session(&record), &record.origins[0]),
+                       ["chargingTariffs", "chargingPeriods", "totalCosts"].map(|field| evidence("alfen-container", "not-covered", field)));
+            // Nothing a session claims about its costs is used.
+            let claimed = json!({ "totalCosts": {}, "costEvidence": { "meterSignature": "covered", "verification": "valid" } });
+            assert_eq!(cost_evidence(&claimed, &SessionOrigin::default()), [evidence("session", "not-evaluated", "totalCosts")]);
+        }
+    }
+
+    #[test]
+    fn costs_stay_with_their_session() {
+        let files = [priced(2), InputFile::new("bare.alfen", LINES)];
+        for order in [[0, 1], [1, 0]] {
+            let Outcome::Record(record) = Chargy::new(["en"]).verify(&order.map(|index| files[index].clone())) else { panic!("no record") };
+            let costs: Vec<usize> = record.sessions().map(|s| crate::session_checks::cost_evidence(s.json, s.origin).iter()
+                .filter(|cost| cost["source"] == "alfen-container").count()).collect();
+            assert_eq!(costs, order.map(|index| if index == 0 { 3 } else { 0 }));
+        }
+    }
+
+    #[test]
+    fn meters_and_keys() {
+        let original = record(CONTAINER).json;
+        let meter = original["chargingSessions"][0]["measurements"][0]["energyMeterId"].as_str().unwrap();
+        let status = |from: &str, to: &str| {
+            let changed = original.to_string().replace(from, to);
+            assert_ne!(changed, original.to_string());
+            statuses(&record(&changed))
+        };
+        // The meter and its keys are in the description of the station only.
+        let station = |name: &str| format!("\"energyMeters\":[{{\"{name}\":");
+        assert!(original.to_string().contains(&station("@id")), "{original}");
+        assert_eq!(status(&format!("{}\"{meter}\"", station("@id")), &format!("{}\"other\"", station("@id"))), [VerificationResult::EnergyMeterNotFound; 2]);
+        assert_eq!(status("\"publicKeys\":[{", "\"publicKeys\":[],\"other\":[{"), [VerificationResult::PublicKeyNotFound; 2]);
+    }
 }

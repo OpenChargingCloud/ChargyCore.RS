@@ -16,7 +16,7 @@ use crate::formats::checks::{optional_text, text, Checks};
 use crate::formats::{contexts, parsed};
 use crate::i18n::{I18n, Text};
 use crate::json::{json, number, number_to_string, text_of, JsonExt, ObjectBuilder, Value};
-use crate::model::{Issue, Level, Parsed, SessionCryptoResult, SessionVerificationResult};
+use crate::model::{push, Issue, Level, Parsed, SessionCryptoResult, SessionVerificationResult};
 use crate::time::to_iso_string;
 use std::cmp::Ordering;
 
@@ -392,8 +392,8 @@ fn complete_record(i18n: &I18n, mut record: Value, values: &[Value], mut snapsho
     if !["START", "TURN ON"].contains(first_type) {
         return Err(unexpected(1));
     }
-    for _ in between.iter().filter(|kind| **kind != "CURRENT") {
-        let message = i18n.multilanguage_with("Inconsistent_EnergyMeterValueP", &(types.len() + 1).to_string());
+    for (at, _) in between.iter().enumerate().filter(|(_, kind)| **kind != "CURRENT") {
+        let message = i18n.multilanguage_with("Inconsistent_EnergyMeterValueP", &(at + 2).to_string());
         errors.push(Issue::new(message, Level::High));
     }
     if !["END", "TURN OFF"].contains(last_type) {
@@ -457,5 +457,9 @@ fn complete_record(i18n: &I18n, mut record: Value, values: &[Value], mut snapsho
     let status = if errors.is_empty() { SessionVerificationResult::Unvalidated } else { SessionVerificationResult::InvalidSessionFormat };
     record["status"] = status.into();
     record["certainty"] = number(1.0 - errors.len() as f64 / CHECKS as f64);
+    // The record is still shown, so it has to say why it is not in order.
+    for error in errors.iter() {
+        push(&mut record, "errors", error.to_json());
+    }
     Ok(record)
 }

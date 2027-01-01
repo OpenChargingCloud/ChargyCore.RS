@@ -525,4 +525,213 @@ mod tests {
         assert_eq!((result.errors.len(), result.certainty), (2, 12.0 / 92.0));
         assert_eq!(failure(&json("{\"@context\":\"https://example.com/contexts/charging-station-json-v1\"}").unwrap()).certainty, 0.0);
     }
+
+    /// A copy with this value at the path, or without what is there.
+    fn with(document: &Value, path: &str, value: Option<Value>) -> Value {
+        let mut copy = document.clone();
+        let (parent, member) = path.rsplit_once('/').unwrap();
+        let parent = copy.pointer_mut(parent).unwrap();
+        match (value, parent) {
+            (Some(value), Value::Array(items)) => items[member.parse::<usize>().unwrap()] = value,
+            (Some(value), parent) => parent[member] = value,
+            (None, parent) => { parent.as_object_mut().unwrap().shift_remove(member); }
+        }
+        copy
+    }
+
+    /// The messages of a container that is refused.
+    fn messages(document: &Value) -> Vec<Value> {
+        let result = failure(document);
+        assert_eq!(result.status, SessionVerificationResult::InvalidSessionFormat);
+        assert!((0.0..=1.0).contains(&result.certainty), "{}", result.certainty);
+        result.errors.iter().map(|error| error.message["en"].clone()).collect()
+    }
+
+    fn message(key: &str, number: &str) -> Value {
+        let text = I18n::new(["en"]).multilanguage_with(key, number)["en"].clone();
+        assert_ne!(text, key, "no text");
+        text
+    }
+
+    #[test]
+    fn every_member_of_a_reading_is_needed() {
+        let valid = json(EMH).unwrap();
+        for (path, wrong, key) in [
+            ("measurementId", json!(1), "MeasurementId"),
+            ("timestamp", json!("1"), "Timestamp"),
+            ("transactionId", json!(1), "TransactionId"),
+            ("signature", json!(1), "Signature"),
+            ("meterInfo", json!("x"), "MeterInfo"),
+            ("meterInfo/meterId", json!(1), "MeterInfo_MeterId"),
+            ("meterInfo/type", json!(1), "MeterInfo_Type"),
+            ("meterInfo/firmwareVersion", json!(1), "MeterInfo_FirmwareVersion"),
+            ("meterInfo/publicKey", json!(1), "MeterInfo_PublicKey"),
+            ("meterInfo/manufacturer", json!(1), "MeterInfo_Manufacturer"),
+            ("contract", json!("x"), "Contract"),
+            ("contract/id", json!(1), "Contract_Id"),
+            ("contract/type", json!(1), "Contract_Type"),
+            ("contract/timestamp", json!("1"), "Contract_Timestamp"),
+            ("contract/timestampLocal", json!("x"), "Contract_TimestampLocal"),
+            ("contract/timestampLocal/timestamp", json!("1"), "Contract_TimestampLocal_Timestamp"),
+            ("contract/timestampLocal/localOffset", json!("1"), "Contract_TimestampLocal_LocalOffset"),
+            ("contract/timestampLocal/seasonOffset", json!("1"), "Contract_TimestampLocal_SeasonOffset"),
+            ("measuredValue", json!("x"), "MeasuredValue"),
+            ("measuredValue/value", json!(1), "MeasuredValue_Value"),
+            ("measuredValue/unit", json!(1), "MeasuredValue_Unit"),
+            ("measuredValue/scale", json!("1"), "MeasuredValue_Scale"),
+            ("measuredValue/valueType", json!(1), "MeasuredValue_ValueType"),
+            ("measuredValue/unitEncoded", json!("1"), "MeasuredValue_UnitEncoded"),
+            ("measuredValue/timestampLocal", json!("x"), "=MissingOrInvalidMeasuredValueTimestampLocalP"),
+            ("measuredValue/timestampLocal/timestamp", json!("1"), "=MissingOrInvalidMeasuredValueTimestampLocalTimestampP"),
+            ("measuredValue/timestampLocal/localOffset", json!("1"), "=MissingOrInvalidMeasuredValueTimestampLocalOffsetP"),
+            ("measuredValue/timestampLocal/seasonOffset", json!("1"), "=MissingOrInvalidMeasuredValueTimestampSeasonOffsetP"),
+            ("measurand", json!("x"), "Measurand"),
+            ("measurand/id", json!(1), "Measurand_Id"),
+            ("measurand/name", json!(1), "Measurand_Name"),
+            ("additionalInfo", json!("x"), "AdditionalInformation"),
+            ("additionalInfo/status", json!(1), "AdditionalInformation_Status"),
+            ("additionalInfo/indexes", json!("x"), "AdditionalInformation_Indexes"),
+            ("additionalInfo/indexes/timer", json!("1"), "AdditionalInformation_Indexes_Timer"),
+            ("additionalInfo/indexes/logBook", json!(1), "AdditionalInformation_Indexes_LogBook"),
+        ] {
+            let key = key.strip_prefix('=').map_or_else(|| format!("MissingOrInvalid_SignedMeterValue_{key}P"), str::to_string);
+            for value in [None, Some(Value::Null), Some(wrong)] {
+                let document = with(&valid, &format!("/signedMeterValues/1/{path}"), value);
+                assert_eq!(messages(&document), [message(&key, "2")], "{path}");
+                // Still more likely this format than any other one without an identifier.
+                let certainty = failure(&document).certainty;
+                assert!(certainty > 0.8 && certainty < 1.0, "{path}: {certainty}");
+            }
+        }
+        let mut three = valid.clone();
+        let third = with(&valid["signedMeterValues"][1], "/signature", None);
+        three["signedMeterValues"].as_array_mut().unwrap().push(third);
+        assert_eq!(messages(&three), [message("MissingOrInvalid_SignedMeterValue_SignatureP", "3")]);
+        assert_eq!(messages(&with(&valid, "/signedMeterValues/1", Some("text".into()))), [message("MissingOrInvalidSignedMeterValueP", "2")]);
+    }
+
+    #[test]
+    fn the_place_and_the_kind_of_the_readings() {
+        let valid = json(EMH).unwrap();
+        for (path, wrong, key) in [
+            ("", json!("x"), "PlaceInfo"), ("/evseId", json!(1), "EVSEId"), ("/address", json!("x"), "Address"),
+            ("/address/street", json!(1), "AddressStreetName"), ("/address/zipCode", json!(1), "AddressZIPCode"),
+            ("/address/town", json!(1), "AddressCityName"), ("/geoLocation", json!("x"), "GeoLocation"),
+            ("/geoLocation/lat", json!("1"), "GeoLocationLatitude"), ("/geoLocation/lon", json!("1"), "GeoLocationLongitude"),
+        ] {
+            for value in [None, Some(wrong)] {
+                let document = with(&valid, &format!("/placeInfo{path}"), value);
+                assert_eq!(messages(&document), [message(&format!("MissingOrInvalid{key}"), "")], "{path}");
+            }
+        }
+        for values in [None, Some(json!("text")), Some(json!([])), Some(json!([valid["signedMeterValues"][0]]))] {
+            assert_eq!(messages(&with(&valid, "/signedMeterValues", values)), [message("MissingOrInvalidSignedMeterValues", "")]);
+        }
+        let other = |document: &Value, index: usize| with(document, &format!("/signedMeterValues/{index}/@context"), Some("https://example.org/other".into()));
+        assert_eq!(messages(&other(&valid, 1)), [message("InconsistentJSONContextInformation", "")]);
+        assert!(messages(&other(&other(&valid, 0), 1)).is_empty());
+    }
+
+    #[test]
+    fn what_a_reading_may_have_in_addition() {
+        let valid = json(EMH).unwrap();
+        for (member, good, wrong, key) in [
+            ("meterInfo/publicKeySignatures", json!([]), json!("x"), "Invalid_SignedMeterValue_MeterInfo_PublicKeySignaturesP"),
+            ("chargePoint", json!({ "softwareVersion": "1.0" }), json!("x"), "MissingOrInvalid_SignedMeterValue_ChargePointInformationP"),
+            ("chargePoint", json!({ "softwareVersion": "1.0" }), json!({}), "MissingOrInvalid_SignedMeterValue_ChargePointInformation_SoftwareVersionP"),
+        ] {
+            let path = format!("/signedMeterValues/1/{member}");
+            assert!(matches!(parse(&I18n::new(["en"]), &with(&valid, &path, Some(good))), Parsed::Record(_)), "{member}");
+            assert_eq!(messages(&with(&valid, &path, Some(wrong))), [message(key, "2")]);
+        }
+        // Reading a file does not verify it.
+        let Parsed::Record(record) = parse(&I18n::new(["en"]), &valid) else { panic!("no record") };
+        assert_eq!(record.json["status"], "Unvalidated");
+        assert!(record.json["chargingSessions"][0].get("verificationResult").is_none());
+    }
+
+    const NEW: &str = include_str!("../../tests/fixtures/chargeIT/new_container_format/bsm-ws36a-good-new-style-header.json");
+
+    #[test]
+    fn contexts_of_all_operators() {
+        let valid = json(NEW).unwrap();
+        let parsed = |context: &str| parse(&I18n::new(["en"]), &with(&valid, "/@context", Some(context.into())));
+        for operator in ["lichtblick.de", "eneco.com", "chargeit-mobility.com"] {
+            for version in ["v0", "v1"] {
+                let context = format!("https://www.{operator}/contexts/charging-station-json-{version}");
+                assert!(matches!(parsed(&context), Parsed::Record(_)), "{context}");
+            }
+        }
+        for context in ["https://www.example.org/contexts/charging-station-json-v1", "https://www.eneco.com/contexts/charging-station-json-v2"] {
+            assert!(matches!(parsed(context), Parsed::Failed(result) if result.certainty == 0.0), "{context}");
+        }
+        for value in [Value::Null, json!("text"), json!([valid])] {
+            assert_eq!(failure(&value).certainty, 0.0);
+        }
+    }
+
+    #[test]
+    fn every_member_of_the_new_container() {
+        let mut complete = json(NEW).unwrap();
+        // Readings of an unknown format, so that the errors of the container are the result.
+        complete["signedMeterValues"] = json!([{ "format": "other" }, { "format": "other" }]);
+        complete["chargePointInfo"]["placeInfo"]["address"]["country"] = "Deutschland".into();
+        complete["chargingTariffs"] = json!([]);
+        complete["totalCosts"] = json!({
+            "total": 5, "currency": "EUR", "flat": { "cost": 1 }, "reservation": { "cost": 1, "unit": "min" },
+            "energy": { "cost": 1, "unit": "kWh" }, "time": { "cost": 1, "unit": "min" }, "idle": { "cost": 1, "unit": "min" },
+        });
+        assert!(messages(&complete).is_empty());
+        for (path, wrong, key) in [
+            ("/chargePointInfo", json!("x"), "ChargePointInfo"), ("/chargePointInfo/evseId", json!(1), "EVSEIdentification"),
+            ("/chargePointInfo/placeInfo", json!("x"), "PlaceInfo"), ("/chargePointInfo/placeInfo/geoLocation", json!("x"), "GeoLocation"),
+            ("/chargePointInfo/placeInfo/geoLocation/lat", json!("1"), "GeoLocationLatitude"),
+            ("/chargePointInfo/placeInfo/geoLocation/lon", json!("1"), "GeoLocationLongitude"),
+            ("/chargePointInfo/placeInfo/address", json!("x"), "Address"),
+            ("/chargePointInfo/placeInfo/address/street", json!(1), "AddressStreetName"),
+            ("/chargePointInfo/placeInfo/address/zipCode", json!(1), "AddressZIPCode"),
+            ("/chargePointInfo/placeInfo/address/town", json!(1), "AddressCityName"),
+            ("/chargingStationInfo", json!("x"), "ChargingStationInfo"),
+        ] {
+            for value in [None, Some(wrong)] {
+                assert_eq!(messages(&with(&complete, path, value)), [message(&format!("MissingOrInvalid{key}"), "")], "{path}");
+            }
+        }
+        let country = with(&complete, "/chargePointInfo/placeInfo/address/country", Some(1.into()));
+        assert_eq!(messages(&country), [message("MissingOrInvalidAddressCountryName", "")]);
+        assert_eq!(messages(&with(&complete, "/@id", None)), ["Missing or invalid charge transparency record identification!"]);
+        for member in [
+            "manufacturer", "type", "serialNumber", "controllerSoftwareVersion", "compliance", "complianceURL", "conformity", "conformityURL",
+            "conformityCertificateId", "calibration", "calibrationURL", "calibrationCertificateId",
+        ] {
+            let messages = messages(&with(&complete, &format!("/chargingStationInfo/{member}"), Some(1.into())));
+            assert!(matches!(&messages[..], [Value::String(text)] if text.starts_with("Invalid charging station ")), "{member}: {messages:?}");
+        }
+        for (path, name) in [
+            ("total", "total costs"), ("currency", "currency"), ("flat/cost", "flat cost"), ("reservation/cost", "reservation cost"),
+            ("reservation/unit", "reservation unit"), ("energy/cost", "energy cost"), ("energy/unit", "energy unit"),
+            ("time/cost", "time cost"), ("time/unit", "time unit"), ("idle/cost", "idle cost"), ("idle/unit", "idle unit"),
+        ] {
+            let messages = messages(&with(&complete, &format!("/totalCosts/{path}"), None));
+            assert_eq!(messages, [format!("Missing or invalid {name} within the charging costs!")], "{path}");
+        }
+        for values in [None, Some(json!("text")), Some(json!([])), Some(json!([{ "format": "other" }]))] {
+            assert_eq!(messages(&with(&complete, "/signedMeterValues", values)), [message("MissingOrInvalidSignedMeterValues", "")]);
+        }
+        let mixed = with(&complete, "/signedMeterValues/0/format", Some("ALFEN".into()));
+        assert_eq!(failure(&mixed).message.unwrap()["en"], "Inconsistent signed meter value format!");
+    }
+
+    #[test]
+    fn a_cut_data_set_of_alfen_is_unreadable() {
+        let lines = include_str!("../../tests/fixtures/alfen/signed-negative-scale.alfen").trim();
+        for document in [json(EMH).unwrap(), json(NEW).unwrap()] {
+            for (length, readable) in [(usize::MAX, true), (20, false)] {
+                let values: Vec<Value> = lines.lines().map(|line| line.trim())
+                    .map(|line| json!({ "@context": "ALFEN", "format": "ALFEN", "payload": line.chars().take(length).collect::<String>() })).collect();
+                let parsed = parse(&I18n::new(["en"]), &with(&document, "/signedMeterValues", Some(values.into())));
+                assert_eq!(matches!(parsed, Parsed::Record(_)), readable, "{length}");
+            }
+        }
+    }
 }

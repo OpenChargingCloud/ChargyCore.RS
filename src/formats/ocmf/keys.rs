@@ -172,6 +172,7 @@ pub(crate) fn profile_key(value: &str, encodings: &[String], algorithm: &str) ->
         "ECDSA-secp192k1" => elliptic("1.3.132.0.31", Curve::Secp192k1, "-SHA256"),
         "ECDSA-secp192r1" => elliptic("1.2.840.10045.3.1.1", Curve::Secp192r1, "-SHA256"),
         "ECDSA-secp256r1" => elliptic("1.2.840.10045.3.1.7", Curve::Secp256r1, "-SHA256"),
+        "ECDSA-secp256k1" => elliptic("1.3.132.0.10", Curve::Secp256k1, "-SHA256"),
         "ECDSA-secp384r1" => elliptic("1.3.132.0.34", Curve::Secp384r1, "-SHA384"),
         "ECDSA-secp521r1" => elliptic("1.3.132.0.35", Curve::Secp521r1, "-SHA512"),
         "EdDSA-Ed25519" => raw(RawAlgorithm::Ed25519),
@@ -248,17 +249,21 @@ mod tests {
     }
 
     #[test]
-    fn keys_of_both_192_bit_curves() {
-        let point = format!("04{}", "11".repeat(48));
-        let k1 = format!("3046301006072a8648ce3d020106052b8104001f033200{point}");
-        let r1 = format!("3049301306072a8648ce3d020106082a8648ce3d030101033200{point}");
-        for (spki, curve, other) in [(&k1, "ECDSA-secp192k1", "ECDSA-secp192r1"), (&r1, "ECDSA-secp192r1", "ECDSA-secp192k1")] {
-            assert_eq!(profile_key(spki, &[], curve), Some(ProfileKey {
-                spki: spki.clone(), verification_hex: spki.clone(), signature_algorithm: format!("{curve}-SHA256"),
-            }));
-            assert_eq!(profile_key(spki, &[], other), None);
-            // A bare point does not name its curve.
-            assert_eq!(profile_key(&point, &[], curve), None);
+    fn keys_of_two_curves_with_the_same_size() {
+        for (size, k1, r1) in [
+            (192, "3046301006072a8648ce3d020106052b8104001f033200", "3049301306072a8648ce3d020106082a8648ce3d030101033200"),
+            (256, "3056301006072a8648ce3d020106052b8104000a034200", "3059301306072a8648ce3d020106082a8648ce3d030107034200"),
+        ] {
+            let point = format!("04{}", "11".repeat(size / 4));
+            let [k1, r1] = [(k1, "k1"), (r1, "r1")].map(|(prefix, kind)| (format!("{prefix}{point}"), format!("ECDSA-secp{size}{kind}")));
+            for ((spki, curve), (_, other)) in [(&k1, &r1), (&r1, &k1)] {
+                assert_eq!(profile_key(spki, &[], curve), Some(ProfileKey {
+                    spki: spki.clone(), verification_hex: spki.clone(), signature_algorithm: format!("{curve}-SHA256"),
+                }));
+                assert_eq!(profile_key(spki, &[], other), None);
+                // A bare point does not name its curve.
+                assert_eq!(profile_key(&point, &[], curve), None);
+            }
         }
     }
 

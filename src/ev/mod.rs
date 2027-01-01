@@ -390,4 +390,6 @@ pub fn session_summary(result: &Value, certificates: Option<Value>) -> Value {
 }
 
 #[cfg(test)]
+mod receipt_tests;
+#[cfg(test)]
 mod tests;

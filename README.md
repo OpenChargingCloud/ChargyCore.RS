@@ -68,13 +68,15 @@ The library does not use the network. A record that is only a link becomes
 
 ## What differs from ChargyCore.TS
 
-This library follows ChargyCore.TS after 0.27.0, up to commit `1d8c462`. Its texts
+This library follows ChargyCore.TS after 0.27.0, up to commit `927ac2c`. Its texts
 in `data/i18n.json` are the ones of ChargyCore.TS.
 
 - There is no evidence from WWCP points of interest (`wwcp-poi/v1`), because that
   library does not exist for Rust. A policy that needs it is refused. The trait
   `meter_keys::EvidenceVerifier` is the place for it.
 - Ed25519ctx, Ed25519ph and Ed448ph are not available. No meter format uses them.
+- JSON messages can be neither signed nor verified. The document signatures of a
+  record are supported.
 - Some malformed input that makes ChargyCore.TS throw is a result here, for
   example a reading that is `Unvalidated`.
 - ChargyCore.TS up to 0.27.0 refuses reports by ChargyCore.RS, because it does

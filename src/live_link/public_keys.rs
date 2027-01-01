@@ -208,7 +208,11 @@ impl LiveLinkPublicKey {
 
 #[cfg(test)]
 mod tests {
+    use vanaheimr_cose::{CoseAlgorithm, CoseCurve, CoseKeyParts, KEY_TYPE_SYMMETRIC};
+
     use super::*;
+    use crate::crypto::der::{encode_public_key_info, subject_public_key_info};
+    use crate::testing::TestKey;
 
     const INFO: &str = "3059301306072A8648CE3D020106082A8648CE3D030107034200\
         04DE3FF5C28F12D79B0273E600113499285A0BCB1DBB31C32FF1618760B58F8B02\
@@ -257,5 +261,85 @@ mod tests {
             let e = read(value, encodings, Some("ECDSA")).unwrap_err();
             assert_eq!((e.status, e.reason), expected, "{value} {encodings}");
         }
+    }
+
+    fn read_cose(key: &CoseKey) -> std::result::Result<String, UnusableKey> {
+        read(&to_hex(&key.to_bytes().unwrap()), "COSE_Key CBOR hex", None)
+    }
+
+    #[test]
+    fn every_registered_curve() {
+        for curve in [CoseCurve::P256, CoseCurve::P384, CoseCurve::P521, CoseCurve::Secp256k1, CoseCurve::BrainpoolP256r1,
+                      CoseCurve::BrainpoolP320r1, CoseCurve::BrainpoolP384r1, CoseCurve::BrainpoolP512r1] {
+            let mut scalar = vec![0; curve.order_size()];
+            *scalar.last_mut().unwrap() = 7;
+            let key = CoseKey::from_private_scalar(curve, &scalar, CoseKeyParts::default()).unwrap().public_key().unwrap();
+            let info = subject_public_key_info(&from_hex(&read_cose(&key).unwrap()).unwrap()).unwrap();
+            assert_eq!((info.algorithm_oid.as_str(), info.parameter_oid.as_deref()), ("1.2.840.10045.2.1", curve.oid()), "{}", curve.name());
+            assert_eq!(info.public_key, key.public_key_bytes().unwrap(), "{}", curve.name());
+        }
+        // The curves of some meters have no number there, but an object identifier.
+        for name in ["secp192r1", "secp192k1", "secp224k1"] {
+            assert!(curve_oid(name).is_some() && curve_oid(&format!("ECDSA-{name}")) == curve_oid(name), "{name}");
+        }
+        let info = format!("3049301306072A8648CE3D020106082A8648CE3D03010103320004{}", "AB".repeat(48));
+        assert_eq!(read(&info, "SubjectPublicKeyInfo DER hex", None).unwrap(), info);
+        assert_eq!(read(&info[52..], "ECPoint hex", Some("ECDSA-secp192r1")).unwrap(), info);
+    }
+
+    #[test]
+    fn keys_without_a_curve_of_weierstrass() {
+        for (algorithm, curve, oid) in [("EdDSA-Ed25519", CoseCurve::Ed25519, "1.3.101.112"), ("EdDSA-Ed448", CoseCurve::Ed448, "1.3.101.113")] {
+            let public = TestKey::of(algorithm, 1).public();
+            let expected = to_hex(&public).to_uppercase();
+            assert_eq!(read_cose(&CoseKey::from_okp_public_key(curve, &public, CoseKeyParts::default()).unwrap()).unwrap(), expected);
+            let info = to_hex(&encode_public_key_info(oid, None, &public));
+            assert_eq!(read(&info, "SubjectPublicKeyInfo DER hex", None).unwrap(), expected, "{algorithm}");
+            // The same number of a curve, but a key with two coordinates.
+            let mut wrong = CoseKey::from_okp_public_key(curve, &public, CoseKeyParts::default()).unwrap();
+            wrong.key_type = KEY_TYPE_EC2;
+            wrong.y = Some(public.clone());
+            assert_eq!(read_cose(&wrong).unwrap_err().status, VerificationResult::InvalidPublicKey, "{algorithm}");
+        }
+        let public = TestKey::of("ML-DSA-65", 1).public();
+        let key = CoseKey::from_akp_public_key(CoseAlgorithm::from_name("ML-DSA-65").unwrap(), &public, CoseKeyParts::default()).unwrap();
+        assert_eq!(read_cose(&key).unwrap(), to_hex(&public).to_uppercase());
+    }
+
+    #[test]
+    fn cose_keys_that_sign_nothing() {
+        let symmetric = CoseKey::from_symmetric_key(&[1; 32], CoseKeyParts::default()).unwrap();
+        assert_eq!(symmetric.key_type, KEY_TYPE_SYMMETRIC);
+        let e = read_cose(&symmetric).unwrap_err();
+        assert_eq!((e.status, e.reason), (VerificationResult::UnknownPublicKeyFormat, UNSUPPORTED));
+        // A key for the exchange of keys.
+        let exchange = CoseKey::from_okp_public_key(CoseCurve::X25519, &[9; 32], CoseKeyParts::default()).unwrap();
+        assert_eq!(read_cose(&exchange).unwrap_err().status, VerificationResult::InvalidPublicKey);
+        // An OKP key with the number of P-256.
+        let wrong = format!("A301012001215820{}", &INFO[54..118]);
+        assert_eq!(read(&wrong, "COSE_Key CBOR hex", None).unwrap_err().status, VerificationResult::InvalidPublicKey);
+
+        let point = |y: &str| {
+            let key = format!("A401022001215820{}22{y}", &INFO[54..118]);
+            read(&key, "COSE_Key CBOR hex", None)
+        };
+        assert_eq!(point(&format!("5820{}", &INFO[118..])).unwrap(), INFO);
+        // Only the sign of y, then the right and the wrong one.
+        assert_eq!(point("F5").unwrap(), INFO);
+        assert_ne!(point("F4").unwrap(), INFO);
+        // Not on the curve. The verifier refuses such a key, if not the reader.
+        let off_curve = point(&format!("5820{}", "11".repeat(32)));
+        assert!(off_curve.map_or(true, |hex| {
+            let info = subject_public_key_info(&from_hex(&hex).unwrap()).unwrap();
+            !crate::crypto::PublicKey::from_bytes(crate::crypto::Curve::Secp256r1, &info.public_key).unwrap().is_valid()
+        }));
+    }
+
+    #[test]
+    fn a_key_in_hex_stays_as_it_is() {
+        for (value, encodings) in [(INFO.to_string(), ""), (INFO.to_lowercase(), ""), (INFO.to_lowercase(), "raw hex"), (INFO.into(), "SubjectPublicKeyInfo DER hex")] {
+            assert_eq!(read(&value, encodings, None).unwrap(), value, "{encodings}");
+        }
+        assert!(LiveLinkPublicKey::from_json(&crate::json::json!({ "value": "" })).is_none());
     }
 }

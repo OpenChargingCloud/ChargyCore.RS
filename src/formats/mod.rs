@@ -19,7 +19,13 @@ mod checks;
 pub(crate) mod edl40;
 pub(crate) mod emh;
 pub(crate) mod gdf;
+#[cfg(test)]
+mod file_tests;
+#[cfg(test)]
+mod golden_tests;
 pub(crate) mod mennekes;
+#[cfg(test)]
+mod mutation_tests;
 pub(crate) mod ocmf;
 pub(crate) mod ocpi;
 pub(crate) mod pcdf;
@@ -486,5 +492,39 @@ mod scope_tests {
                 assert_eq!(scope.at, time.filter(|_| signs_time));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::*;
+    use SessionVerificationResult::{AtLeastTwoMeasurementsRequired, InvalidSignature, ValidSignature};
+
+    /// The status of a session with these series, given as the statuses of their readings.
+    fn status(series: &[&[&str]]) -> Option<SessionVerificationResult> {
+        let series = series.iter().map(|readings| {
+            json!({ "values": readings.iter().map(|status| json!({ "result": { "status": status } })).collect::<Vec<_>>() })
+        });
+        all_readings_valid(&json!({ "measurements": series.collect::<Vec<_>>() }))
+    }
+
+    #[test]
+    fn no_later_series_hides_a_failure() {
+        const VALID: &[&str] = &["ValidSignature", "ValidSignature"];
+        const INVALID: &[&str] = &["ValidSignature", "InvalidSignature"];
+        const SHORT: &[&str] = &["ValidSignature"];
+        for (series, expected) in [
+            (&[][..], None),
+            (&[VALID, VALID], Some(ValidSignature)),
+            (&[INVALID, VALID], Some(InvalidSignature)),
+            (&[VALID, INVALID], Some(InvalidSignature)),
+            (&[SHORT, VALID], Some(AtLeastTwoMeasurementsRequired)),
+            (&[VALID, SHORT], Some(AtLeastTwoMeasurementsRequired)),
+            (&[&[], VALID], Some(AtLeastTwoMeasurementsRequired)),
+            (&[SHORT, INVALID, VALID], Some(AtLeastTwoMeasurementsRequired)),
+        ] {
+            assert_eq!(status(series), expected, "{series:?}");
+        }
+        assert_eq!(all_readings_valid(&json!({ "measurements": [{ "values": [{}, {}] }] })), Some(InvalidSignature));
     }
 }

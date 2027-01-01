@@ -223,4 +223,32 @@ mod tests {
         assert_eq!(offset("2021-10-31T01:00:00+05:30"), 330);
         assert_eq!(format_unix_timestamp(1_561_539_464, 120), "2019-06-26T10:57:44+02:00");
     }
+
+    #[test]
+    fn timestamps_with_an_offset() {
+        for (seconds, offset, text) in [
+            (1_561_563_200, 0, "2019-06-26T15:33:20Z"), (1_561_563_200, 120, "2019-06-26T17:33:20+02:00"),
+            (1_561_563_200, -330, "2019-06-26T10:03:20-05:30"), (0, 60, "1970-01-01T01:00:00+01:00"), (-1, 0, "1969-12-31T23:59:59Z"),
+        ] {
+            assert_eq!(format_unix_timestamp(seconds, offset), text);
+            assert_eq!(parse_date(text), Some(seconds * 1_000), "{text}");
+        }
+        assert_eq!(format_timestamp(Some(1.9), 0.0), "1970-01-01T00:00:01Z");
+        for (seconds, offset) in [(None, 0.0), (Some(f64::NAN), 0.0), (Some(1e13), 0.0), (Some(0.0), 1e13)] {
+            assert_eq!(format_timestamp(seconds, offset), "Invalid date", "{seconds:?} {offset}");
+        }
+    }
+
+    /// Meters sign their local time. A record that does not state an offset
+    /// comes from a German meter, wherever it is verified.
+    #[test]
+    fn local_time_of_meters() {
+        let local = |text| meter_time(text).map(|(seconds, offset)| seconds + offset * 60).unwrap();
+        assert_eq!(local("2019-02-19T08:47:50+01:00"), local("2019-02-19T08:47:50+05:00"));
+        assert_ne!(local("2019-02-19T08:47:50+01:00"), local("2019-02-19T09:47:50+02:00"));
+        assert_eq!(local("2019-02-19T07:47:50Z"), local("2019-02-19T08:47:50+01:00"));
+        assert_eq!(local("2019-06-26T15:33:20Z"), local("2019-06-26T17:33:20+02:00"));
+        assert_eq!(meter_time("2019-06-26T15:33:20Z").unwrap(), (1_561_563_200, 120));
+        assert!(meter_time("yesterday").is_err());
+    }
 }

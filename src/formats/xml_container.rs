@@ -157,3 +157,96 @@ pub(crate) fn parse(i18n: &I18n, document: &Document<'_>) -> Parsed {
         Err(_) => Parsed::Failed(i18n.failure(SessionVerificationResult::InvalidSessionFormat, "UnknownOrInvalidChargingSessionFormat")),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::testing::{record, session, session_status, statuses};
+    use super::*;
+    use crate::bytes::sha256;
+    use crate::model::VerificationResult::{InvalidSignature, ValidSignature};
+
+    const DOCUMENT: &str = include_str!("../../tests/fixtures/format-audit/edl.xml");
+
+    /// The bytes of this element in each reading.
+    fn field_of(name: &str) -> Vec<Vec<u8>> {
+        let start = format!("<{name} encoding=\"base64\">");
+        DOCUMENT.split(&start).skip(1).map(|text| from_base64(text.split('<').next().unwrap())).collect()
+    }
+
+    /// Another bit in this element of the first reading.
+    fn altered(name: &str, at: usize) -> String {
+        let mut bytes = field_of(name).remove(0);
+        let original = to_base64(&bytes);
+        bytes[at] ^= 1;
+        assert!(DOCUMENT.contains(&original));
+        DOCUMENT.replacen(&original, &to_base64(&bytes), 1)
+    }
+
+    fn is_readable(xml: &str) -> bool {
+        match super::parse(&I18n::new(["en"]), &crate::xml::parse(xml).unwrap()) {
+            Parsed::Record(_) => true,
+            Parsed::Failed(failure) => {
+                assert_eq!(failure.status, SessionVerificationResult::InvalidSessionFormat);
+                false
+            }
+        }
+    }
+
+    #[test]
+    fn exactly_the_signed_bytes_are_shown() {
+        let record = record(DOCUMENT);
+        assert_eq!((session_status(&record), statuses(&record)), ("ValidSignature", vec![ValidSignature; 2]));
+        let values = &session(&record)["measurements"][0]["values"];
+        for (index, bytes) in field_of("encodedMeterValue").iter().enumerate() {
+            let value = u64::from_le_bytes(bytes[31..39].try_into().unwrap());
+            assert_eq!(values[index]["value"], value.to_string());
+            assert_eq!(values[index]["result"]["sha256value"], to_hex(&sha256(bytes)[..24]));
+        }
+    }
+
+    #[test]
+    fn what_could_be_read_differently_is_refused() {
+        let replaced = |from: &str, to: &str| {
+            assert!(DOCUMENT.contains(from), "{from}");
+            DOCUMENT.replacen(from, to, 1)
+        };
+        let without_data = {
+            let (start, end) = (DOCUMENT.find("<encodedMeterValue").unwrap(), DOCUMENT.find("</encodedMeterValue>").unwrap() + 20);
+            format!("{}{}", &DOCUMENT[..start], &DOCUMENT[end..])
+        };
+        let mut documents = vec![
+            "<other/>".to_string(), "<signedMeterValues/>".into(), without_data,
+            replaced("<signedMeterValues>", "<signedMeterValues>extra"), replaced("<signedMeterValues>", "<signedMeterValues xmlns=\"urn:other\">"),
+            replaced("<publicKey ", "<publicKey xmlns=\"urn:other\" "),
+            replaced("EDL", "OTHER"), replaced("ECDSA192SHA256", "RSA"), replaced("base64", "unknown"), replaced("base64", "hex"),
+            replaced("wicw", "!icw"), replaced("wicw", "AAAAwicw"), replaced("<publicKey", "<publicKey/><publicKey"),
+            replaced("<signatureMethod>", "<signatureMethod><x/></signatureMethod><signatureMethod>"),
+            altered("publicKey", 3), altered("meterValueSignature", 49),
+        ];
+        // The meter, the register, the unit, the scale, the authorization and its time, and the padding.
+        documents.extend([0, 23, 29, 30, 41, 169, 319].map(|at| altered("encodedMeterValue", at)));
+        for (index, document) in documents.iter().enumerate() {
+            assert!(!is_readable(document), "{index}: {}", document.lines().take(3).collect::<String>());
+        }
+        assert!(is_readable(DOCUMENT));
+    }
+
+    #[test]
+    fn fields_in_hex() {
+        let hex = DOCUMENT.split("encoding=\"base64\">").enumerate().map(|(index, part)| match part.split_once('<') {
+            Some((data, rest)) if index > 0 => format!("encoding=\"hex\">{}<{rest}", to_hex(&from_base64(data))),
+            _ => part.to_string(),
+        }).collect::<String>();
+        assert!(!hex.contains("base64"));
+        assert_eq!(session_status(&record(&hex)), "ValidSignature");
+        assert_eq!(session_status(&record(&hex.replacen("09014", "0901 4", 1))), "ValidSignature");
+    }
+
+    #[test]
+    fn changed_readings_and_signatures() {
+        for document in [altered("meterValueSignature", 0), altered("encodedMeterValue", 31)] {
+            let record = record(&document);
+            assert_eq!((session_status(&record), statuses(&record)), ("InvalidSignature", vec![InvalidSignature, ValidSignature]));
+        }
+    }
+}

@@ -263,4 +263,37 @@ mod tests {
         assert_eq!(buffer.set_timestamp(Some("1970-01-01T00:00:01Z"), 0, true).unwrap(), "110e000000000000");
         assert!(buffer.set_u32(1.0, 5, false).is_err());
     }
+
+    #[test]
+    fn readings_outside_64_bits_are_no_readings() {
+        let hex = |signed: bool, value: &str| {
+            let (mut buffer, value) = (SignedBuffer::new(8), Decimal::parse(value).unwrap());
+            if signed { buffer.set_i64_decimal(&value, 0, false) } else { buffer.set_u64_decimal(&value, 0, false) }.ok()
+        };
+        for (signed, value, bytes) in [
+            (false, "0", Some("0000000000000000")), (false, "18446744073709551615", Some("ffffffffffffffff")),
+            (false, "-1", None), (false, "18446744073709551616", None), (false, "1.5", None),
+            (true, "-1", Some("ffffffffffffffff")), (true, "9223372036854775807", Some("7fffffffffffffff")),
+            (true, "-9223372036854775808", Some("8000000000000000")),
+            (true, "9223372036854775808", None), (true, "18446744073709551615", None), (true, "-9223372036854775809", None), (true, "0.5", None),
+        ] {
+            assert_eq!(hex(signed, value).as_deref(), bytes, "{signed} {value}");
+        }
+    }
+
+    /// Only some meters sign their local time.
+    #[test]
+    fn timestamps_with_and_without_the_local_offset() {
+        for (text, local, expected) in [
+            ("2019-06-26T17:33:20+02:00", false, 1_561_563_200_u32), ("2019-06-26T17:33:20+02:00", true, 1_561_570_400),
+            ("2019-06-26T15:33:20Z", false, 1_561_563_200), ("2019-02-19T07:47:50Z", true, 1_550_566_070),
+        ] {
+            let mut buffer = SignedBuffer::new(10);
+            let shown = buffer.set_timestamp(Some(text), 1, local).unwrap();
+            assert_eq!(buffer.as_bytes(), [&[0], &expected.to_le_bytes()[..], &[0; 5]].concat(), "{text} {local}");
+            assert_eq!(shown, to_hex(&expected.to_le_bytes()) + "00000000");
+        }
+        let mut buffer = SignedBuffer::new(4);
+        assert!(buffer.set_timestamp(None, 0, false).is_err() && buffer.set_timestamp(Some("yesterday"), 0, false).is_err());
+    }
 }

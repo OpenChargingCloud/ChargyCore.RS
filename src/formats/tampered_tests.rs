@@ -330,15 +330,16 @@ fn emh() {
     assert!(is_refused(&opened(&renamed)));
 }
 
-#[test]
-fn gdf() {
+/// A session with the signed readings of the vector, which were calculated
+/// without this library.
+pub(super) fn gdf_record() -> Value {
     let vector = crate::json::parse(GDF).unwrap();
     let key = json!({ "algorithm": "secp256r1", "format": "SEC1", "value": vector["publicKey"] });
     let evse = json!({ "@id": "e", "energyMeters": [{ "@id": "METER12345", "publicKeys": [key] }] });
     let readings: Value = vector.items("readings").map(|reading| json!({
         "timestamp": reading["timestamp"], "value": reading["value"], "signatures": [{ "r": reading["r"], "s": reading["s"] }],
     })).collect();
-    let original = json!({
+    json!({
         "@id": "test", "@context": contexts::RECORD,
         "chargingStationOperators": [{ "@id": "o", "chargingStations": [{ "@id": "s", "EVSEs": [evse] }] }],
         "chargingSessions": [{
@@ -349,7 +350,12 @@ fn gdf() {
                 "values": readings,
             }],
         }],
-    });
+    })
+}
+
+#[test]
+fn gdf() {
+    let original = gdf_record();
     let [phenomenon, scaled] = replaced_units();
     check(&exported(&original.to_string()), &[&[
         &phenomenon, &scaled,

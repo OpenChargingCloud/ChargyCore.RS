@@ -330,4 +330,164 @@ mod tests {
             assert_eq!(record.json["chargingSessions"][0]["measurements"][0]["values"][1]["result"]["status"], status, "{name}");
         }
     }
+
+    fn snapshots(document: &mut Value) -> &mut Vec<Value> {
+        document["signedMeterValues"].as_array_mut().unwrap()
+    }
+
+    /// Sets a member of this register in all snapshots, or removes it. The
+    /// energy is stated twice.
+    fn set_everywhere(document: &mut Value, name: &str, member: &str, value: Option<&Value>) {
+        for snapshot in 0..snapshots(document).len() {
+            let set = |target: &mut Value| match value {
+                Some(value) => target[member] = value.clone(),
+                None => { target.as_object_mut().unwrap().remove(member).unwrap(); }
+            };
+            set(register(document, snapshot, name));
+            if name == "RCR" {
+                set(&mut document["signedMeterValues"][snapshot]["value"]["measuredValue"]);
+            }
+        }
+    }
+
+    fn assert_refused(document: &Value, reason: &str) {
+        let error = verify(document).unwrap_err();
+        assert_eq!(error.status, SessionVerificationResult::InvalidSessionFormat, "{reason}");
+        assert!(error.errors[0].message["en"].as_str().unwrap().contains("BSM field"), "{reason}");
+    }
+
+    #[test]
+    fn units_and_scales_of_every_register() {
+        for (name, _) in NUMBERS {
+            let mut document = json(DOCUMENT).unwrap();
+            set_everywhere(&mut document, name, "unitEncoded", Some(&31.into()));
+            assert_refused(&document, name);
+            if matches!(name, "RCR" | "TotWhImp" | "W") {
+                // These have a scale, so that only the signature can tell.
+                let mut document = json(DOCUMENT).unwrap();
+                set_everywhere(&mut document, name, "scale", Some(&2.into()));
+                let record = verify(&document).unwrap();
+                let readings = record.json["chargingSessions"][0]["measurements"][0]["values"].as_array().unwrap();
+                assert!(readings.iter().all(|reading| reading["result"]["status"] == "InvalidSignature"), "{name}");
+            } else {
+                let mut document = json(DOCUMENT).unwrap();
+                set_everywhere(&mut document, name, "scale", Some(&1.into()));
+                assert_refused(&document, name);
+            }
+        }
+    }
+
+    #[test]
+    fn numbers_that_are_not_exactly_what_is_signed() {
+        let null = Some(Value::Null);
+        for (name, member, values) in [
+            ("RCR", "scale", vec![None, null.clone(), Some(json!("0")), Some(json!(0.5)), Some(json!(-129)), Some(json!(128)), Some(json!(256))]),
+            ("W", "unitEncoded", vec![None, null.clone(), Some(json!("27")), Some(json!(27.5)), Some(json!(-229)), Some(json!(283))]),
+            ("RCnt", "scale", vec![null.clone(), Some(json!("0")), Some(json!(0.5)), Some(json!(256))]),
+            ("TotWhImp", "value", vec![None, null, Some(json!("1")), Some(json!(1.5)), Some(json!(-1)), Some(json!(4_294_967_296_i64))]),
+            ("W", "unit", vec![Some(json!("WATT_HOUR"))]),
+        ] {
+            for value in values {
+                let mut document = json(DOCUMENT).unwrap();
+                set_everywhere(&mut document, name, member, value.as_ref());
+                assert_refused(&document, &format!("{name} {member} {value:?}"));
+            }
+        }
+    }
+
+    #[test]
+    fn every_snapshot_has_all_registers_once() {
+        // The register of the snapshot before must not be used.
+        let mut document = json(DOCUMENT).unwrap();
+        snapshots(&mut document)[1]["additionalValues"].as_array_mut().unwrap().retain(|value| value["measurand"]["name"] != "TotWhImp");
+        assert_refused(&document, "a missing register");
+        let mut document = json(DOCUMENT).unwrap();
+        let again = json!({ "measurand": { "name": "W" }, "measuredValue": register(&mut document, 0, "W") });
+        snapshots(&mut document)[0]["additionalValues"].as_array_mut().unwrap().push(again);
+        assert_refused(&document, "a register that is there twice");
+    }
+
+    #[test]
+    fn a_second_start_within_a_session() {
+        let mut document = json(DOCUMENT).unwrap();
+        let start = snapshots(&mut document)[0].clone();
+        snapshots(&mut document).insert(1, start);
+        assert_eq!(status(&document), SessionVerificationResult::InvalidSignature);
+        // The record names the snapshot, and an export keeps the reason once.
+        let record = super::super::testing::record(&document.to_string());
+        let [error] = record.json["errors"].as_array().unwrap().as_slice() else { panic!("{}", record.json["errors"]) };
+        assert!(error["message"]["en"].as_str().unwrap().contains('2'), "{error}");
+        let again = super::super::testing::record(&record.json.to_string());
+        assert_eq!(again.json["errors"], record.json["errors"]);
+        assert_eq!(super::super::testing::record(DOCUMENT).json.get("errors"), None);
+        // An end or a start at the wrong place is no session at all.
+        for at in [0, 1] {
+            let mut document = json(DOCUMENT).unwrap();
+            let only = snapshots(&mut document)[at].clone();
+            *snapshots(&mut document) = vec![only.clone(), only];
+            assert_eq!(verify(&document).unwrap_err().status, SessionVerificationResult::InvalidSessionFormat);
+        }
+    }
+
+    /// Signs the snapshots with another key, in the encoding of `bsm-python`.
+    fn sign_again(document: &mut Value) {
+        use vanaheimr_cose::{ecdsa, CoseCurve};
+        let point = ecdsa::ec2_public_key_for(CoseCurve::P256, &[7; 32]).unwrap();
+        let key = to_hex(&der::encode_ec_public_key_info("1.2.840.10045.3.1.7", &point));
+        for snapshot in 0..snapshots(document).len() {
+            let mut signed = Vec::new();
+            for name in ["Typ", "RCR", "TotWhImp", "W", "MA1", "RCnt", "OS", "Epoch", "TZO", "EpochSetCnt", "EpochSetOS", "DI", "DO",
+                         "Meta1", "Meta2", "Meta3", "Evt"] {
+                let register = register(document, snapshot, name);
+                if let Some(text) = register["value"].as_str() {
+                    signed.extend([&(text.len() as u32).to_be_bytes(), text.as_bytes()].concat());
+                } else {
+                    let number = |member: &str| register[member].as_i64().unwrap();
+                    signed.extend([&(number("value") as u32).to_be_bytes()[..], &[number("scale") as u8, number("unitEncoded") as u8]].concat());
+                }
+            }
+            let signature = ecdsa::ecdsa_sign(CoseCurve::P256, &sha256(&signed), &[7; 32]).unwrap();
+            let snapshot = &mut document["signedMeterValues"][snapshot];
+            snapshot["signature"] = to_hex(&crate::crypto::composite::tests::der(&signature)).into();
+            snapshot["meterInfo"]["publicKey"] = key.as_str().into();
+        }
+    }
+
+    #[test]
+    fn negative_scales_and_a_negative_power() {
+        let mut document = json(DOCUMENT).unwrap();
+        for snapshot in 0..2 {
+            for (name, scale) in [("RCR", -1), ("TotWhImp", -1), ("W", -2 - snapshot as i64)] {
+                register(&mut document, snapshot, name)["scale"] = scale.into();
+            }
+            document["signedMeterValues"][snapshot]["value"]["measuredValue"]["scale"] = (-1).into();
+            register(&mut document, snapshot, "W")["value"] = (-17 * (snapshot as i64 + 1)).into();
+        }
+        let mut forged = document.clone();
+        sign_again(&mut document);
+        let record = verify(&document).unwrap();
+        let readings = record.json["chargingSessions"][0]["measurements"][0]["values"].as_array().unwrap();
+        for (reading, power) in readings.iter().zip(["ffffffef·fe·1b", "ffffffde·fd·1b"]) {
+            assert_eq!((&reading["result"]["status"], &reading["result"]["W"]), (&json!("ValidSignature"), &json!(power)));
+            assert_eq!(reading["RCR_SF"], -1);
+        }
+        // The signatures of the meter are for the original scales.
+        assert_eq!(status(&forged), SessionVerificationResult::InvalidSignature);
+        sign_again(&mut forged);
+        register(&mut forged, 1, "W")["value"] = (-35).into();
+        assert_eq!(status(&forged), SessionVerificationResult::InvalidSignature);
+    }
+
+    #[test]
+    fn the_energy_of_a_session_has_to_be_plausible() {
+        // The session has 10 Wh. The rule says which energy is not plausible.
+        let session = |operator: &str| {
+            let rules = json!({ "chargingSession": { "totalEnergy": { "rule": [operator, 1, "Wh"], "level": "low" } } });
+            let chargy = Chargy::new(["en"]).with_validation_rules(crate::ValidationRules::new(rules));
+            let Outcome::Record(record) = chargy.verify(&[InputFile::new("bsm.json", DOCUMENT)]) else { panic!("no record") };
+            record.json["chargingSessions"][0]["verificationResult"]["status"].clone()
+        };
+        assert_eq!(session(">"), "InplausibleMeasurement");
+        assert_eq!(session("<"), "ValidSignature");
+    }
 }

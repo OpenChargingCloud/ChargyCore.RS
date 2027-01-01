@@ -289,4 +289,102 @@ mod tests {
         assert_eq!(assess("-1"), TotalEnergyPlausibility::Implausible);
         assert_eq!(assess_import(&d("1"), None).result, TotalEnergyPlausibility::NotEvaluated);
     }
+
+    #[test]
+    fn every_unit_in_joules() {
+        for (unit, code, joules) in [
+            (Some("Wh"), 30, "3600"), (Some("WATT_HOUR"), 30, "3600"), (Some("kWh"), 30, "3600000"), (Some("MWh"), 30, "3600000000"),
+            (Some("mWh"), 30, "3.6"), (Some("J"), 22, "1"), (Some("kJ"), 25, "1000"), (Some("MJ"), 25, "1000000"), (Some("mJ"), 25, "0.001"),
+            (None, 30, "3600"), (None, 22, "1"), (None, 25, "1"),
+        ] {
+            let unit = unit.map(Value::from);
+            assert_eq!(normalized(Some(&json!("1")), unit.as_ref(), Some(&json!(0)), Some(&json!(code))), Ok(d(joules)), "{unit:?} {code}");
+        }
+        for (unit, code, issue) in [
+            ("", None, EnergyIssue::UnitMissing), ("mwh", Some(30), EnergyIssue::UnitAmbiguous), ("mj", Some(25), EnergyIssue::UnitAmbiguous),
+            ("W", Some(30), EnergyIssue::UnitUnknown), ("kWh", Some(27), EnergyIssue::UnitUnknown),
+            ("J", Some(30), EnergyIssue::UnitConflict), ("Wh", Some(25), EnergyIssue::UnitConflict),
+        ] {
+            let code = code.map(Value::from);
+            assert_eq!(normalized(Some(&json!("1")), Some(&json!(unit)), Some(&json!(0)), code.as_ref()), Err(issue), "{unit} {code:?}");
+        }
+    }
+
+    #[test]
+    fn a_scale_applies_once_and_to_all_digits() {
+        let base = "9".repeat(220);
+        let (first, last) = (json!({ "value": format!("{base}.000000001") }), json!({ "value": format!("{base}.000000002") }));
+        let series = |name: &str, value: Value| {
+            let mut series = json!({
+                "name": "ENERGY_TOTAL", "obis": "1-0:1.8.0", "scale": -1, "unit": "WATT_HOUR", "unitEncoded": 30, "values": [first, last],
+            });
+            series[name] = value;
+            delta_energy(&json!({}), &series)
+        };
+        for (name, value, joules) in [
+            ("scale", json!(-1), "0.00000036"), ("scale", json!(2), "0.00036"), ("alreadyScaled", json!(true), "0.0000036"),
+        ] {
+            assert_eq!(series(name, value), Ok(d(joules)), "{name}");
+        }
+        assert_eq!(series("scale", json!(0.5)), Err(EnergyIssue::InvalidScale));
+        assert_eq!(series("values", json!([first, { "value": "NaN" }, last])), Err(EnergyIssue::InvalidValue));
+    }
+
+    #[test]
+    fn energies_a_report_cannot_state() {
+        let nines = |digits: i64| json!("9".repeat(digits as usize));
+        assert!(energy_in_joules(&nines(MAX_DIGITS), Some("J"), 0).is_ok());
+        for (value, unit, scale, issue) in [
+            (nines(MAX_DIGITS + 1), "J", 0, EnergyIssue::OutOfRange), (nines(MAX_DIGITS), "Wh", 0, EnergyIssue::OutOfRange),
+            (json!("1"), "mJ", -MAX_EXPONENT, EnergyIssue::OutOfRange), (json!("1"), "J", MAX_EXPONENT + 1, EnergyIssue::InvalidScale),
+            (json!("NaN"), "Wh", 0, EnergyIssue::InvalidValue),
+        ] {
+            assert_eq!(energy_in_joules(&value, Some(unit), scale), Err(issue), "{unit} {scale}");
+        }
+    }
+
+    #[test]
+    fn the_signed_scale_of_an_emh_meter() {
+        let session = json!({ "@context": contexts::EMH });
+        let energy = |scale: i32, unit: Option<Value>| {
+            let mut reading = json!({ "value": "6484" });
+            if let Some(unit) = unit {
+                reading["emhUnit"] = unit;
+            }
+            reading_energy(&session, &json!({ "unit": "WATT_HOUR", "unitEncoded": 30, "scale": scale }), &reading)
+        };
+        let unit = |code: i32| Some(json!({ "unit": "WATT_HOUR", "unitEncoded": code, "scale": -1 }));
+        assert_eq!(energy(-1, None), Ok(d("2334240")));
+        assert_eq!(energy(-1, unit(30)), Ok(d("2334240")));
+        // What is shown for the series differs from what was signed.
+        assert_eq!(energy(0, unit(30)), Err(EnergyIssue::UnitConflict));
+        assert_eq!(energy(-1, unit(22)), Err(EnergyIssue::UnitConflict));
+    }
+
+    #[test]
+    fn a_rule_at_the_exact_energy_of_a_session() {
+        use crate::{Chargy, InputFile, Outcome, ValidationRules};
+        const EMH: &str = include_str!("../tests/fixtures/chargeIT/chargeIT-Testdata-02.chargy");
+        let verify = |text: &str, rules: ValidationRules| {
+            match Chargy::new(["en"]).with_validation_rules(rules).verify(&[InputFile::new("chargeIT.chargy", text)]) {
+                Outcome::Record(record) => record.json["chargingSessions"][0].clone(),
+                other => panic!("{other:?}"),
+            }
+        };
+        for (operator, expected) in [
+            (">", "plausible"), (">=", "implausible"), ("<", "plausible"), ("<=", "implausible"), ("=", "implausible"), ("==", "implausible"),
+        ] {
+            let rules = json!({ "chargingSession": { "totalEnergy": { "rule": [operator, "648.4", "Wh"], "level": "low" } } });
+            let session = verify(EMH, ValidationRules::new(rules));
+            assert_eq!(session["verificationResult"]["dimensions"]["totalEnergyPlausibility"], expected, "{operator}");
+            assert_eq!(delta_energy(&session, &session["measurements"][0]), Ok(d("2334240")));
+        }
+        // The last reading shows another unit than the one it signs.
+        let (start, end) = EMH.rsplit_once("WATT_HOUR").unwrap();
+        let session = verify(&format!("{start}kWh{end}"), ValidationRules::default());
+        let series = &session["measurements"][0];
+        let energies: Vec<_> = series.items("values").map(|reading| reading_energy(&session, series, reading)).collect();
+        assert_eq!(energies, [Ok(d("39701160")), Err(EnergyIssue::UnitConflict)]);
+        assert_eq!(delta_energy(&session, series), Err(EnergyIssue::UnitConflict));
+    }
 }

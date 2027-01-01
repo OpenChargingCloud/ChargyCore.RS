@@ -25,6 +25,8 @@ pub mod audit;
 pub mod bytes;
 mod chargy;
 pub mod crypto;
+#[cfg(test)]
+mod cryptography_tests;
 pub mod dcc;
 pub mod decimal;
 mod detection;
@@ -45,6 +47,8 @@ pub mod model;
 pub mod obis;
 pub mod session_checks;
 pub mod session_price;
+#[cfg(test)]
+mod testing;
 pub mod time;
 mod verification;
 pub mod xml;

@@ -135,3 +135,26 @@ impl Log {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every renewal covers all earlier entries. Hashing them again each time
+    /// would make reading an archive quadratic in its size.
+    #[test]
+    fn every_entry_is_hashed_once() {
+        let mut log = Log::new(b"base".to_vec());
+        for i in 0..48u8 {
+            log.entries.push(vec![i]);
+            let algorithm = if i % 2 == 0 { Digest::Sha384 } else { Digest::Sha512 };
+            let digests = log.digests(algorithm).clone();
+            assert_eq!(digests, (algorithm.hex(b"base"), (0..=i).map(|j| algorithm.hex(&[j])).collect()));
+        }
+        // An entry that was hashed is not read a second time.
+        let before = log.digests(Digest::Sha512).clone();
+        log.entries[0] = b"changed".to_vec();
+        assert_eq!(log.digests(Digest::Sha512), &before);
+        assert_eq!(log.digests(Digest::Sha256).1[0], Digest::Sha256.hex(b"changed"));
+    }
+}

@@ -101,3 +101,91 @@ pub(crate) fn details(d: &Details<'_>, context: ReadingContext<'_>) -> Result<Va
         "signatureCheck": d.status_badge(super::reading_status(reading)),
     }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::tampered_tests::gdf_record;
+    use super::super::testing::{record, session, session_status, statuses};
+    use super::*;
+    use crate::Chargy;
+    use VerificationResult::{InvalidMeasurement, InvalidSignature, ValidSignature};
+
+    const METER: &str = "/chargingStationOperators/0/chargingStations/0/EVSEs/0/energyMeters/0";
+
+    /// The status of the session and of its first reading, with a change to
+    /// the record. Its details have to be available in any case.
+    fn status(change: impl FnOnce(&mut Value)) -> (String, VerificationResult) {
+        let mut json = gdf_record();
+        change(&mut json);
+        let record = record(&json.to_string());
+        let first = statuses(&record)[0];
+        let details = Chargy::new(["en"]).reading_details(&record, 0, 0, 0).unwrap();
+        assert_eq!(details["signatureCheck"]["valid"], first == ValidSignature, "{details}");
+        (session_status(&record).to_string(), first)
+    }
+
+    #[test]
+    fn the_signed_bytes_are_those_of_the_vector() {
+        let record = record(&gdf_record().to_string());
+        assert_eq!((session_status(&record), statuses(&record)), ("ValidSignature", vec![ValidSignature; 2]));
+        let vector = crate::json::parse(include_str!("../../tests/fixtures/format-audit/gdf.json")).unwrap();
+        for (index, reading) in vector.items("readings").enumerate() {
+            assert_eq!(session(&record)["measurements"][0]["values"][index]["result"]["sha256value"], reading["sha256"]);
+        }
+        let details = Chargy::new(["en"]).reading_details(&record, 0, 0, 0).unwrap();
+        assert_eq!(details["hashedPlainText"]["header"], "Hashed plain text (SHA256, 32 bytes, hex)");
+        assert_eq!((&details["expectedSignature"]["kind"], &details["publicKey"]["value"]), (&json!("rs"), &vector["publicKey"]));
+        // One unit more than what a double can tell from its neighbours.
+        assert_eq!(status(|json| json["chargingSessions"][0]["measurements"][0]["values"][0]["value"] = "9007199254740992".into()).1, InvalidSignature);
+    }
+
+    #[test]
+    fn fields_that_do_not_fit_are_not_cut() {
+        let invalid = ("InvalidSignature".to_string(), InvalidMeasurement);
+        for (member, value) in [
+            ("scale", json!(255)), ("unitEncoded", json!(286)), ("obis", json!("0100010800ff00")), ("energyMeterId", json!("METER12345X")),
+        ] {
+            assert_eq!(status(|json| {
+                if member == "energyMeterId" {
+                    json.pointer_mut(METER).unwrap()["@id"] = value.clone();
+                }
+                json["chargingSessions"][0]["measurements"][0][member] = value;
+            }), invalid, "{member}");
+        }
+        for value in ["18446744073709551616", "-1"] {
+            assert_eq!(status(|json| json["chargingSessions"][0]["measurements"][0]["values"][0]["value"] = value.into()), invalid, "{value}");
+        }
+        for id in ["zz".to_string(), "f".into(), "00".repeat(129)] {
+            assert_eq!(status(|json| json["chargingSessions"][0]["authorizationStart"]["@id"] = id.as_str().into()), invalid, "{id}");
+        }
+        // Without the time of the authorization there is nothing to sign.
+        let mut json = gdf_record();
+        json["chargingSessions"][0].as_object_mut().unwrap().remove("authorizationStart");
+        json["chargingSessions"][0]["measurements"][0].as_object_mut().unwrap().remove("unitEncoded");
+        let record = record(&json.to_string());
+        assert_eq!((session_status(&record), statuses(&record)), ("InvalidSignature", vec![InvalidMeasurement; 2]));
+    }
+
+    #[test]
+    fn broken_signatures_and_keys() {
+        for signatures in [json!([]), json!([{ "value": "bad" }]), json!([{ "r": "", "s": "" }]), json!([{ "r": "zz", "s": "00" }])] {
+            let found = status(|json| json["chargingSessions"][0]["measurements"][0]["values"][0]["signatures"] = signatures.clone());
+            assert_eq!(found, ("InvalidSignature".into(), InvalidSignature), "{signatures}");
+        }
+        let with_keys = |keys: Value| status(|json| json.pointer_mut(METER).unwrap()["publicKeys"] = keys).1;
+        let key = |value: &str| json!([{ "algorithm": "secp256r1", "format": "SEC1", "value": value }]);
+        assert_eq!(with_keys(json!([])), VerificationResult::PublicKeyNotFound);
+        assert_eq!(with_keys(key("bad")), VerificationResult::InvalidPublicKey);
+        assert_eq!(with_keys(key(&format!("04{}", "00".repeat(64)))), VerificationResult::InvalidPublicKey);
+        assert_eq!(status(|json| json.pointer_mut(METER).unwrap()["@id"] = "other".into()).1, VerificationResult::EnergyMeterNotFound);
+    }
+
+    #[test]
+    fn a_single_reading_is_no_session() {
+        let mut json = gdf_record();
+        json["chargingSessions"][0]["measurements"][0]["values"].as_array_mut().unwrap().pop();
+        assert_eq!(session_status(&record(&json.to_string())), "AtLeastTwoMeasurementsRequired");
+        json["chargingSessions"][0]["measurements"] = json!([]);
+        assert_eq!(session_status(&record(&json.to_string())), "UnknownSessionFormat");
+    }
+}

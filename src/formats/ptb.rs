@@ -153,4 +153,89 @@ mod tests {
             "$.geoLocation.alt is not allowed",
         ]);
     }
+
+    fn verified(document: &Value) -> Value {
+        Chargy::new(["en"]).verify_record(&record(document)).unwrap().json["chargingSessions"][0].clone()
+    }
+
+    fn readings(session: &Value) -> Vec<&str> {
+        session["measurements"][0]["values"].as_array().unwrap().iter().map(|value| value["result"]["status"].as_str().unwrap()).collect()
+    }
+
+    #[test]
+    fn a_document_that_is_repeated_proves_no_energy() {
+        let mut document = container();
+        document["ocmfEnd"] = document["ocmfBegin"].clone();
+        let session = verified(&document);
+        let found = &session["verificationResult"]["dimensions"];
+        assert_eq!((&found["signature"], &found["completeness"], &found["timestampOrder"]),
+                   (&json!("valid"), &json!("incomplete"), &json!("non-increasing")));
+        assert_eq!(found["readings"], json!({ "valid": 2, "invalid": 0, "notEvaluated": 0 }));
+    }
+
+    #[test]
+    fn the_other_document_stays_valid() {
+        let original = crate::json::parse(include_str!("../../tests/fixtures/meter-keys/completed-session-with-evse-proof.chargy")).unwrap();
+        for (name, from, to, expected) in [
+            ("ocmfBegin", "\"RV\":1000", "\"RV\":1001", ["InvalidSignature", "ValidSignature"]),
+            ("ocmfEnd", "\"RV\":1011", "\"RV\":1012", ["ValidSignature", "InvalidSignature"]),
+        ] {
+            let mut document = original.clone();
+            let text = document[name].as_str().unwrap();
+            assert!(text.contains(from));
+            document[name] = text.replace(from, to).into();
+            let session = verified(&document);
+            assert_eq!(readings(&session), expected, "{name}");
+            assert_eq!(session["verificationResult"]["status"], "InvalidSignature", "{name}");
+        }
+        let session = verified(&original);
+        let found = &session["verificationResult"]["dimensions"];
+        for (dimension, expected) in [
+            ("format", "recognized"), ("signatureScope", "readings"), ("signature", "valid"), ("publicKey", "used"), ("keyTrust", "not-evaluated"),
+            ("completeness", "complete"), ("timestampOrder", "increasing"), ("totalEnergyPlausibility", "plausible"),
+        ] {
+            assert_eq!(found[dimension], expected, "{dimension}");
+        }
+        assert_eq!(found["readings"], json!({ "valid": 2, "invalid": 0, "notEvaluated": 0 }));
+    }
+
+    #[test]
+    fn a_rule_that_cannot_be_used() {
+        let rules = json!({ "chargingSession": { "totalEnergy": { "rule": ["<", 0, "other"], "level": "low" } } });
+        let chargy = Chargy::new(["en"]).with_validation_rules(crate::ValidationRules::new(rules));
+        let result = chargy.verify_record(&record(&container())).unwrap().json["chargingSessions"][0]["verificationResult"].clone();
+        assert_eq!((&result["status"], &result["dimensions"]["totalEnergyPlausibility"]), (&json!("ValidSignature"), &json!("not-evaluated")));
+    }
+
+    #[test]
+    fn containers_with_other_contents() {
+        for text in [include_str!("../../tests/fixtures/PTBContainer/ptb-simple.json"),
+                     include_str!("../../tests/fixtures/PTBContainer/ptb-simple-signature_invalid.json")] {
+            let result = Chargy::new(["en"]).verify(&[crate::InputFile::new("ptb.json", text)]);
+            let crate::Outcome::Failed(failure) = result else { panic!("expected a failure") };
+            assert_eq!(failure.status, SessionVerificationResult::InvalidSessionFormat);
+        }
+    }
+
+    /// The digests were calculated without this library, and OpenSSL verifies
+    /// the signatures of both documents.
+    #[test]
+    fn signed_bytes_of_both_documents() {
+        let text = include_str!("../../tests/fixtures/meter-keys/completed-session-with-evse-proof.chargy");
+        let document = crate::json::parse(text).unwrap();
+        let chargy = Chargy::new(["en"]);
+        let record = chargy.verify_record(&record(&document)).unwrap();
+        let series = &record.json["chargingSessions"][0]["measurements"][0];
+        assert_eq!((&series["energyMeterId"], &series["obis"], &series["unit"]), (&json!("CHARGY-POI-METER-001"), &json!("1-b:1.8.0"), &json!("kWh")));
+        for (index, (name, transaction, timestamp, value, digest)) in [
+            ("ocmfBegin", "B", "2026-10-31T23:41:21.000+00:00", "1000", "d19a88d74b7c9a87635dec91595270d67678fdba1ed1d05dd0caaa93ca544212"),
+            ("ocmfEnd", "E", "2026-11-01T00:11:21.000+00:00", "1011", "5c46b318d4b3231c227df585f1065da465e3b28acab3e39e56365297f02874dc"),
+        ].into_iter().enumerate() {
+            let reading = &series["values"][index];
+            assert_eq!(reading["ocmfDocument"]["raw"], document[name]);
+            assert_eq!([&reading["transaction"], &reading["timestamp"], &reading["value"]], [transaction, timestamp, value]);
+            let details = chargy.reading_details(&record, 0, 0, index).unwrap();
+            assert_eq!(details["hashedPlainText"]["value"].as_str().unwrap().replace(' ', "").to_lowercase(), digest);
+        }
+    }
 }

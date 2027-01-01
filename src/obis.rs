@@ -87,4 +87,20 @@ mod tests {
         assert_eq!(energy_direction("1-0:1.7.0*255"), None);
         assert_eq!(measurement_name("1-0:1.7.0*255"), "Total Real Power");
     }
+
+    #[test]
+    fn registers_for_active_energy() {
+        for (name, codes) in [
+            ("ENERGY_TOTAL", &["1.8.0", "0:1.8.0", "1-b:1.8.0", "1-0:1.8.0", "1-0:1.8.0*198", "0100010800ff", "01-00:98.08.00.FF",
+                               "1-0:152.8.0*255", "1-0:1.17.0*255"][..]),
+            ("ENERGY_DISCHARGED", &["2.8.0", "0:2.8.0", "1-b:2.8.0", "1-0:2.8.0*255", "0100020800FF"]),
+        ] {
+            codes.iter().for_each(|code| assert_eq!(measurement_name(code), name, "{code}"));
+        }
+        // Another tariff, another medium, or something around it.
+        for code in ["1-b:1.8.1", "1-b:1.9.0", "1-b:1.8.0*", "7-0:1.8.0", "7:1.8.0", "prefix:1.8.0", "1-b:1.8.0*255suffix", "0700010800ff", ""] {
+            assert_eq!((energy_direction(code), measurement_name(code).as_str()), (None, code), "{code}");
+        }
+        assert!(parse_obis("0100010800").is_err() && parse_obis("0100010800ff00").is_err());
+    }
 }

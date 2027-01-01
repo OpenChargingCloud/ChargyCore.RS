@@ -154,11 +154,24 @@ fn is_known_distribution(name: &str) -> bool {
 }
 
 impl Uncertainty {
+    /// Of a value or a list: in its own element, or as older certificates
+    /// state it, directly within the value.
+    fn container<'a>(element: &'a Element, name: &str, outdated: [&str; 2]) -> Option<&'a Element> {
+        element.si(name).or_else(|| outdated.iter().any(|name| element.si(name).is_some()).then_some(element))
+    }
+
     fn read(container: &Element) -> Option<Self> {
         let known = |element: &Element| element.si("distribution").is_none_or(|name| is_known_distribution(&name.text()));
         if let Some(expanded) = container.si("expandedMU") {
             let stated = Stated::Expanded(si_decimal(expanded, "valueExpandedMU")?, si_decimal(expanded, "coverageFactor")?);
             return Some(Self { stated, is_known: known(expanded) });
+        }
+        if let Some(expanded) = container.si("expandedUnc") {
+            let stated = Stated::Expanded(si_decimal(expanded, "uncertainty")?, si_decimal(expanded, "coverageFactor")?);
+            return Some(Self { stated, is_known: known(expanded) });
+        }
+        if let Some(interval) = container.si("coverageInterval") {
+            return Some(Self { stated: Stated::Implied(Some(si_decimal(interval, "standardUnc")?)), is_known: true });
         }
         if let Some(standard) = container.si("standardMU") {
             return Some(Self { stated: Stated::Standard(si_decimal(standard, "valueStandardMU")?), is_known: known(standard) });
@@ -177,8 +190,10 @@ impl Uncertainty {
             let names = element.si("distributionXMLList").map(Element::text).unwrap_or_default();
             pick(&tokens(&names).collect::<Vec<_>>(), index).is_none_or(|name| is_known_distribution(name))
         };
-        if let Some(list) = container.si("expandedMUXMLList") {
-            let (values, factors) = (column(list, "valueExpandedMUXMLList")?, column(list, "coverageFactorXMLList")?);
+        let expanded = container.si("expandedMUXMLList").map(|list| (list, "valueExpandedMUXMLList"))
+            .or_else(|| container.si("expandedUncXMLList").map(|list| (list, "uncertaintyXMLList")));
+        if let Some((list, name)) = expanded {
+            let (values, factors) = (column(list, name)?, column(list, "coverageFactorXMLList")?);
             return Some(values.into_iter().zip(factors).enumerate()
                 .map(|(index, (value, factor))| Self { stated: Stated::Expanded(value, factor), is_known: known(list, index) }).collect());
         }
@@ -186,8 +201,10 @@ impl Uncertainty {
             return Some(column(list, "valueStandardMUXMLList")?.into_iter().enumerate()
                 .map(|(index, value)| Self { stated: Stated::Standard(value), is_known: known(list, index) }).collect());
         }
-        if let Some(list) = container.si("coverageIntervalMUXMLList") {
-            return Some(column(list, "valueStandardMUXMLList")?.into_iter()
+        let interval = container.si("coverageIntervalMUXMLList").map(|list| (list, "valueStandardMUXMLList"))
+            .or_else(|| container.si("coverageIntervalXMLList").map(|list| (list, "standardUncXMLList")));
+        if let Some((list, name)) = interval {
+            return Some(column(list, name)?.into_iter()
                 .map(|value| Self { stated: Stated::Implied(Some(value)), is_known: true }).collect());
         }
         let all: Vec<_> = container.si("dependenciesMUXMLList")?.all(SI, "dependenciesMU")
@@ -252,7 +269,7 @@ impl Real {
             value: si_decimal(element, "value")?,
             unit: unit?,
             kind: si_text(element, ["quantityTypeSIDF", "quantityTypeQUDT"]).or_else(|| defaults?.kind.clone()),
-            uncertainty: match element.si("measurementUncertaintyUnivariate") {
+            uncertainty: match Uncertainty::container(element, "measurementUncertaintyUnivariate", ["expandedUnc", "coverageInterval"]) {
                 Some(container) => Some(Uncertainty::read(container)?),
                 None => defaults.and_then(|list| list.uncertainty.clone()),
             },
@@ -285,7 +302,7 @@ impl Real {
         let units: Vec<_> = tokens(&units).collect();
         let kinds = text("quantityTypeSIDFXMLList").or_else(|| text("quantityTypeQUDTXMLList")).unwrap_or_default();
         let kinds: Vec<_> = tokens(&kinds).collect();
-        let uncertainties = match list.si("measurementUncertaintyUnivariateXMLList") {
+        let uncertainties = match Uncertainty::container(list, "measurementUncertaintyUnivariateXMLList", ["expandedUncXMLList", "coverageIntervalXMLList"]) {
             Some(container) => Uncertainty::read_list(container, values.len())?,
             None => Vec::new(),
         };
@@ -424,6 +441,25 @@ mod tests {
         assert_eq!(values.iter().map(Decimal::to_string).collect::<Vec<_>>(), ["1", "0.5", "3"]);
         assert_eq!(uncertainties.len(), 3);
         assert_eq!(texts(&measures(&quantity(&list.replace(r">\percent<", r">\volt \volt \furlong<")))), [""; 0]);
+
+        // The elements of older certificates.
+        let old = |statement: &str| {
+            let text = format!(r"real <si:value>1.5</si:value><si:unit>\ohm</si:unit>{statement}");
+            measures(&quantity(&text)).into_iter().map(|measure| measure.uncertainty.map(|u| (u.value.to_string(), u.factor.to_string()))).collect::<Vec<_>>()
+        };
+        let stated = |value: &str, factor: &str| vec![Some((value.to_string(), factor.to_string()))];
+        assert_eq!(old("<si:expandedUnc><si:uncertainty>0.2</si:uncertainty><si:coverageFactor>2</si:coverageFactor></si:expandedUnc>"), stated("0.2", "2"));
+        assert_eq!(old("<si:coverageInterval><si:standardUnc>0.1</si:standardUnc></si:coverageInterval>"), stated("0.1", "1"));
+        // What is stated, but cannot be read, is not left out silently.
+        assert!(old("<si:expandedUnc><si:uncertainty>?</si:uncertainty><si:coverageFactor>2</si:coverageFactor></si:expandedUnc>").is_empty());
+        assert!(old("<si:coverageInterval></si:coverageInterval>").is_empty());
+        let old_list = |statement: &str| {
+            let text = format!(r"realListXMLList <si:valueXMLList>1 2</si:valueXMLList><si:unitXMLList>\ohm</si:unitXMLList>{statement}");
+            measures(&quantity(&text)).into_iter().map(|measure| measure.uncertainty.map(|u| u.value.to_string())).collect::<Vec<_>>()
+        };
+        assert_eq!(old_list("<si:coverageIntervalXMLList><si:standardUncXMLList>0.1 0.2</si:standardUncXMLList></si:coverageIntervalXMLList>"),
+            [Some("0.1".to_string()), Some("0.2".to_string())]);
+        assert!(old_list("<si:coverageIntervalXMLList></si:coverageIntervalXMLList>").is_empty());
 
         let interval = r"realInterval <si:valueLowerBoundIncluded>-25</si:valueLowerBoundIncluded>
             <si:valueUpperBoundExcluded>40</si:valueUpperBoundExcluded><si:unit>\degreecelsius</si:unit>";

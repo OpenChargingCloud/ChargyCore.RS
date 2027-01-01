@@ -155,18 +155,36 @@ impl Domain {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::bytes::sha256;
+    use crate::crypto::Curve;
+
+    /// The public point of a small private key, and its DER signature of the message.
+    pub(crate) fn sign_outdated(curve: Curve, private: u32, message: &[u8]) -> (Vec<u8>, Vec<u8>) {
+        let d: &Domain = if curve == Curve::Secp192r1 { &SECP192R1 } else { &SECP192K1 };
+        let (x, y) = public(d, &private.into());
+        let (r, s) = sign(d, &BigUint::from_bytes_be(&sha256(message)[..24]), &private.into(), &hex("fedcba987654321"));
+        let fixed = |number: &BigUint| [vec![0; 24 - number.to_bytes_be().len()], number.to_bytes_be()].concat();
+        // One more byte keeps the numbers positive.
+        let numbers = [r, s].map(|number| {
+            let bytes = number.to_bytes_be();
+            let bytes = if bytes[0] > 0x7f { [vec![0], bytes].concat() } else { bytes };
+            [vec![2, bytes.len() as u8], bytes].concat()
+        }).concat();
+        ([vec![4], fixed(&x), fixed(&y)].concat(), [vec![0x30, numbers.len() as u8], numbers].concat())
+    }
+
+    fn public(d: &Domain, private: &BigUint) -> (BigUint, BigUint) {
+        let g = Jacobian { x: d.g.0.clone(), y: d.g.1.clone(), z: One::one() };
+        let point = d.double_scalar(private, &BigUint::zero(), &g);
+        let z = point.z.modinv(&d.p).unwrap();
+        (d.mul(&point.x, &(&z * &z)), d.mul(&point.y, &(&z * &z * &z)))
+    }
 
     /// Signs with a fixed nonce, which is fine for a test and nowhere else.
     fn sign(d: &Domain, hash: &BigUint, private: &BigUint, nonce: &BigUint) -> (BigUint, BigUint) {
-        let affine = |k: &BigUint| {
-            let g = Jacobian { x: d.g.0.clone(), y: d.g.1.clone(), z: One::one() };
-            let point = d.double_scalar(k, &BigUint::zero(), &g);
-            let z = point.z.modinv(&d.p).unwrap();
-            d.mul(&point.x, &(&z * &z))
-        };
-        let r = affine(nonce) % &d.n;
+        let r = public(d, nonce).0 % &d.n;
         let s = nonce.modinv(&d.n).unwrap() * (hash + &r * private) % &d.n;
         (r, s)
     }
@@ -179,9 +197,7 @@ mod tests {
             // n·G is the point at infinity, which proves order and arithmetic.
             assert!(d.double_scalar(&d.n, &BigUint::zero(), &g).z.is_zero());
             let (hash, private) = (hex("0123456789abcdef0123456789abcdef"), hex("123456789abcdef"));
-            let point = d.double_scalar(&private, &BigUint::zero(), &g);
-            let z = point.z.modinv(&d.p).unwrap();
-            let (x, y) = (d.mul(&point.x, &(&z * &z)), d.mul(&point.y, &(&z * &z * &z)));
+            let (x, y) = public(d, &private);
             let (r, s) = sign(d, &hash, &private, &hex("fedcba987654321"));
             assert!(d.verify(&hash, &r, &s, &x, &y));
             assert!(d.verify(&hash, &r, &(&d.n - &s), &x, &y));
@@ -193,5 +209,45 @@ mod tests {
         let (x, y) = &SECP192R1.g;
         assert_eq!(SECP192R1.decompress(x, y.bit(0)).as_ref(), Some(y));
         assert_eq!(SECP192R1.decompress(x, !y.bit(0)), Some(&SECP192R1.p - y));
+    }
+
+    #[test]
+    fn coordinates_must_be_reduced_points() {
+        for d in [&*SECP192R1, &*SECP192K1, &*SECP224K1] {
+            let ((x, y), zero, one) = (&d.g, &BigUint::zero(), &BigUint::one());
+            for (x, y) in [(&(x + &d.p), y), (x, &(y + &d.p)), (&d.p, y), (zero, zero), (x, &(y + 1u8)), (x, zero)] {
+                assert!(!d.contains(x, y));
+                assert!(!d.verify(one, one, one, x, y));
+            }
+            assert!(d.contains(x, &(&d.p - y)));
+        }
+    }
+
+    #[test]
+    fn numbers_outside_of_the_order_are_refused() {
+        for d in [&*SECP192R1, &*SECP192K1, &*SECP224K1] {
+            // With the private key 1, the hash 0 and the nonce 1 both numbers are the x of the generator.
+            let (x, y) = &d.g;
+            let valid = x % &d.n;
+            assert!(d.verify(&BigUint::zero(), &valid, &valid, x, y));
+            for bad in [BigUint::zero(), d.n.clone(), &valid + &d.n] {
+                assert!(!d.verify(&BigUint::zero(), &bad, &valid, x, y));
+                assert!(!d.verify(&BigUint::zero(), &valid, &bad, x, y));
+            }
+        }
+    }
+
+    #[test]
+    fn the_point_at_infinity_is_no_signature() {
+        for d in [&*SECP192R1, &*SECP192K1, &*SECP224K1] {
+            // u = v, and the key is the negative generator.
+            let (x, y) = (&d.g.0, &(&d.p - &d.g.1));
+            let (r, s) = (BigUint::from(5u8), BigUint::from(7u8));
+            assert!(d.contains(x, y));
+            let w = s.modinv(&d.n).unwrap();
+            let q = Jacobian { x: x.clone(), y: y.clone(), z: One::one() };
+            assert!(d.double_scalar(&(&r * &w % &d.n), &(&r * &w % &d.n), &q).z.is_zero());
+            assert!(!d.verify(&r, &r, &s, x, y));
+        }
     }
 }

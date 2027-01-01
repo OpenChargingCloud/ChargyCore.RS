@@ -318,4 +318,55 @@ mod tests {
         let pages = |pages: &[i64]| ocmf_pagination_gap(&[json!({ "values": pages.iter().map(|p| json!({ "pagination": p })).collect::<Vec<_>>() })]);
         assert!(!pages(&[1, 2, 2, 3]) && pages(&[1, 3]));
     }
+
+    /// What is told about a session with these series, none of which is signed.
+    fn observed(context: &str, series: &[Value]) -> Value {
+        let record = json!({
+            "@id": "test", "@context": contexts::RECORD, "chargingSessions": [{ "@id": "1", "@context": context, "measurements": series }],
+        });
+        match crate::Chargy::new(["en"]).verify(&[crate::InputFile::new("session.json", record.to_string())]) {
+            crate::Outcome::Record(record) => record.json["chargingSessions"][0]["verificationResult"]["dimensions"].clone(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn series(readings: &[(&str, &str)]) -> Value {
+        json!({
+            "energyMeterId": "M1", "name": "ENERGY_TOTAL", "obis": "1.8.0", "unit": "Wh", "scale": 0,
+            "values": readings.iter().enumerate()
+                .map(|(i, (code, time))| json!({ "transaction": code, "timestamp": time, "value": i })).collect::<Value>(),
+        })
+    }
+
+    const START: &str = "2026-01-01T10:00:00.001+01:00";
+    const END: &str = "2026-01-01T09:00:00.002Z";
+
+    #[test]
+    fn a_rejected_format_is_not_an_unknown_one() {
+        let found = |context| observed(context, &[]);
+        let edl40 = found(contexts::EDL40);
+        assert_eq!((&edl40["format"], &edl40["signature"]), (&json!("invalid"), &json!("not-evaluated")));
+        assert_eq!(found("https://example.org/other")["format"], "unknown");
+    }
+
+    #[test]
+    fn every_end_code_completes_a_session_without_a_signature() {
+        for code in OCMF_STOP_CODES {
+            let found = observed(contexts::OCMF, &[series(&[("B", START), (code, END)])]);
+            assert_eq!((&found["completeness"], &found["timestampOrder"]), (&json!("complete"), &json!("increasing")), "{code}");
+            assert_eq!(found["signature"], "not-evaluated", "{code}");
+        }
+    }
+
+    #[test]
+    fn a_failure_is_kept_in_any_order() {
+        let good = series(&[("B", START), ("E", END)]);
+        let skipped = series(&[("B", START)]);
+        let bad = series(&[("E", END), ("B", START)]);
+        for order in [[&good, &skipped, &bad], [&bad, &skipped, &good]] {
+            let found = observed(contexts::OCMF, &order.map(Clone::clone));
+            assert_eq!((&found["completeness"], &found["timestampOrder"]), (&json!("incomplete"), &json!("non-increasing")));
+            assert_eq!(found["readings"], json!({ "valid": 0, "invalid": 0, "notEvaluated": 5 }));
+        }
+    }
 }

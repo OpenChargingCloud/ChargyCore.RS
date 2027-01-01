@@ -410,6 +410,8 @@ mod tests {
     use super::DocumentSignatureStatus::*;
     use super::*;
     use crate::json::{json, parse};
+    use crate::testing::TestKey;
+    use vanaheimr_cose::{CoseAlgorithm, CoseCurve, CoseKey};
 
     fn live_link() -> Value {
         parse(include_str!("../tests/fixtures/live-link.json")).unwrap()
@@ -501,5 +503,148 @@ mod tests {
         let hash = format!("sha256:{}", to_hex(&sha256(br#"{"a":"x","b":1,"signatures":[]}"#)));
         assert_eq!(canonical_object_hash(&entry, &DERIVED_MEMBERS), hash);
         assert_ne!(canonical_object_hash(&entry, &[]), hash);
+    }
+
+    /// A document with one key, signed by it. `generation` tells how the key
+    /// identifier is made of the key, which is `hash` in the notation of the document.
+    fn signed_by(key: &TestKey, entry: Value, generation: Option<Value>, key_id: &str) -> Value {
+        let mut document = json!({ "@id": "document", "text": "a", "publicKeys": [entry] });
+        document["publicKeys"][0]["algorithm"] = key.algorithm.into();
+        if let Some(generation) = generation {
+            document["keyIdGeneration"] = generation;
+        }
+        document["signatures"] = json!([key.sign_object(&document, key_id, &["signatures"])]);
+        document
+    }
+
+    #[test]
+    fn every_algorithm() {
+        for algorithm in ["ECDSA-secp256r1", "ECDSA-secp384r1", "ECDSA-secp521r1", "EdDSA-Ed25519", "EdDSA-Ed448", "ML-DSA-44",
+                          "ML-DSA-65", "ML-DSA-87"] {
+            let key = TestKey::of(algorithm, 1);
+            let entry = json!({ "@id": "key", "encodings": ["raw", "hex"], "value": to_hex(&key.public()) });
+            let document = signed_by(&key, entry, None, "key");
+            assert_eq!(statuses(&verify_document(&document)), [ValidSignature], "{algorithm}");
+            let with = |pointer: &str, value: Value| {
+                let mut changed = document.clone();
+                *changed.pointer_mut(pointer).unwrap() = value;
+                statuses(&verify_document(&changed))
+            };
+            assert_eq!(with("/text", json!("b")), [InvalidSignature], "{algorithm}");
+            let other = TestKey::of(algorithm, 2);
+            assert_eq!(with("/publicKeys/0/value", json!(to_hex(&other.public()))), [InvalidSignature], "{algorithm}");
+            // A key that is too short is no key.
+            assert_eq!(with("/publicKeys/0/value", json!(to_hex(&key.public()[1..]))), [Malformed], "{algorithm}");
+            assert_eq!(with("/publicKeys/0/value", json!("")), [UnknownPublicKey], "{algorithm}");
+            // Neither does the name of another algorithm help.
+            for name in ["ECDSA-secp256r1-SHA256", "ECDSA-secp384r1-SHA384", "EdDSA-Ed25519", "ML-DSA-65"] {
+                let result = with("/signatures/0/algorithm", json!(name));
+                assert_eq!(result == [ValidSignature], document["signatures"][0]["algorithm"] == name, "{algorithm} {name}");
+            }
+        }
+        // The hash belongs to the curve.
+        let key = TestKey::new(1);
+        let entry = json!({ "@id": "key", "encodings": ["raw", "hex"], "value": to_hex(&key.public()) });
+        let mut document = signed_by(&key, entry, None, "key");
+        document["signatures"][0]["algorithm"] = "ECDSA-secp256r1-SHA384".into();
+        assert_eq!(statuses(&verify_document(&document)), [UnsupportedAlgorithm]);
+    }
+
+    #[test]
+    fn notations_of_a_signature() {
+        let key = TestKey::new(1);
+        let entry = json!({ "@id": "key", "encodings": ["raw", "hex"], "value": to_hex(&key.public()) });
+        let document = signed_by(&key, entry, None, "key");
+        let der = from_base64(document["signatures"][0]["value"].as_str().unwrap());
+        let plain = {
+            let signature = Signature::from_bytes(Curve::Secp256r1, &der).unwrap();
+            [signature.r.clone(), signature.s.clone()].map(|number| {
+                let bytes = number.to_bytes_be();
+                [vec![0; 32 - bytes.len()], bytes].concat()
+            }).concat()
+        };
+        let verify = |encoding: &str, value: String| {
+            let mut document = document.clone();
+            document["signatures"][0]["encodings"] = json!([encoding]);
+            document["signatures"][0]["value"] = value.into();
+            statuses(&verify_document(&document))[0]
+        };
+        for (encoding, value) in [("base64", to_base64(&der)), ("hex", to_hex(&der)), ("hex", to_hex(&plain)), ("base64", to_base64(&plain))] {
+            assert_eq!(verify(encoding, value), ValidSignature, "{encoding}");
+        }
+        assert_eq!(verify("hex", to_hex(&plain[1..])), Malformed);
+        assert_eq!(verify("hex", to_hex(&[&der[..], &[0]].concat())), InvalidSignature);
+        assert_eq!(verify("hex", "00".repeat(64)), InvalidSignature);
+    }
+
+    #[test]
+    fn identifiers_from_the_key() {
+        for algorithm in ["ECDSA-secp256r1", "ECDSA-secp384r1", "ECDSA-secp521r1", "EdDSA-Ed25519", "EdDSA-Ed448"] {
+            let key = TestKey::of(algorithm, 3);
+            let raw = key.public();
+            let info = wrap(&raw, algorithm).unwrap();
+            let entry = || json!({ "encodings": ["raw", "base64"], "value": to_base64(&raw) });
+            let stored = json!({ "encodings": ["SubjectPublicKeyInfo", "DER", "base64"], "value": to_base64(&info) });
+            for (generation, id) in [
+                (None, to_hex(&sha256(&info))), (None, to_hex(&sha256(&info)).to_uppercase()),
+                (Some(json!(["SubjectPublicKeyInfo", "DER", "SHA-384", "hex"])), to_hex(&sha384(&info))),
+                (Some(json!(["SubjectPublicKeyInfo", "DER", "SHA-512", "base64"])), to_base64(&sha512(&info))),
+                (Some(json!(["raw", "SHA-256", "base64"])), to_base64(&sha256(&raw))), (Some(json!(["raw", "base64"])), to_base64(&raw)),
+                (Some(json!(["raw", "SHA-256", "SHA-512", "hex"])), to_hex(&sha512(&sha256(&raw)))),
+            ] {
+                for entry in [entry(), stored.clone()] {
+                    let result = verify_document(&signed_by(&key, entry, generation.clone(), &id));
+                    assert_eq!(statuses(&result), [ValidSignature], "{algorithm} {generation:?}");
+                }
+            }
+            for (generation, id) in [
+                // Base64 is case sensitive, and a hash nobody knows is none.
+                (Some(json!(["raw", "SHA-256", "base64"])), to_base64(&sha256(&raw)).to_lowercase()),
+                (Some(json!(["raw", "MD5", "hex"])), to_hex(&sha256(&raw))), (Some(json!(["raw", "SHA-256", "base58"])), to_hex(&sha256(&raw))),
+                (Some(json!([])), to_hex(&raw)), (None, to_hex(&sha256(&raw))),
+            ] {
+                let result = verify_document(&signed_by(&key, entry(), generation.clone(), &id));
+                assert_eq!(statuses(&result), [UnknownPublicKey], "{algorithm} {generation:?}");
+            }
+        }
+    }
+
+    /// The identifier is the hash of the SubjectPublicKeyInfo, however the key is stored.
+    #[test]
+    fn keys_in_cose_notation() {
+        for (algorithm, curve) in [("ECDSA-secp256r1", CoseCurve::P256), ("ECDSA-secp521r1", CoseCurve::P521),
+                                   ("EdDSA-Ed25519", CoseCurve::Ed25519)] {
+            let key = TestKey::of(algorithm, 5);
+            let public = key.public();
+            let cose = if curve == CoseCurve::Ed25519 {
+                CoseKey::from_okp_public_key(curve, &public, Default::default())
+            } else {
+                let (x, y) = public[1..].split_at(public.len() / 2);
+                CoseKey::from_coordinates(curve, x, y, Default::default())
+            }.unwrap();
+            let id = to_hex(&sha256(&wrap(&public, algorithm).unwrap()));
+            let entry = json!({ "encodings": ["COSE_Key", "CBOR", "hex"], "value": to_hex(&cose.to_bytes().unwrap()) });
+            assert_eq!(statuses(&verify_document(&signed_by(&key, entry, None, &id))), [ValidSignature], "{algorithm}");
+        }
+        let key = TestKey::of("ML-DSA-44", 5);
+        let cose = CoseKey::from_akp_public_key(CoseAlgorithm::from_name("ML-DSA-44").unwrap(), &key.public(), Default::default()).unwrap();
+        let entry = json!({ "@id": "key", "encodings": ["COSE_Key", "CBOR", "hex"], "value": to_hex(&cose.to_bytes().unwrap()) });
+        assert_eq!(statuses(&verify_document(&signed_by(&key, entry, None, "key"))), [ValidSignature]);
+    }
+
+    #[test]
+    fn without_signatures() {
+        for signatures in [None, Some(json!([])), Some(Value::Null), Some(json!({}))] {
+            let mut document = live_link();
+            document.as_object_mut().unwrap().remove("signatures");
+            if let Some(signatures) = signatures {
+                document["signatures"] = signatures;
+            }
+            let result = verify_document(&document);
+            assert_eq!((result.status, result.signatures.len()), (DocumentSignaturesStatus::Unsigned, 0));
+            let mut message = document["legallyRelevantLogMessages"][0].clone();
+            message.as_object_mut().unwrap().remove("signatures");
+            assert_eq!(verify_embedded(&message, &document, "signatures", None).status, DocumentSignaturesStatus::Unsigned);
+        }
     }
 }

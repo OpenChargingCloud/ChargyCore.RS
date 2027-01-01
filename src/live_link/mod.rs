@@ -142,7 +142,10 @@ fn report_unusable_keys(i18n: &I18n, record: &mut Record, keys: &[UnusableKey]) 
 mod tests {
     use super::*;
     use crate::json::{json, parse};
+    use crate::bytes::{from_hex, to_hex};
+    use crate::testing::TestKey;
     use crate::{Chargy, InputFile, Outcome};
+    use vanaheimr_cose::{CoseCurve, CoseKey};
 
     const LIVE_LINK: &str = include_str!("../../tests/fixtures/live-link.json");
 
@@ -209,5 +212,109 @@ mod tests {
         let (valid, ..) = statuses(&parse(LIVE_LINK).unwrap());
         let (by_operator, invalid, unknown, errors) = statuses(&changed(|link| meter_key(link)["encodings"] = json!(["JWK"])));
         assert_eq!((invalid, unknown, errors), (0, valid - by_operator, vec!["UnknownOrInvalidPublicKeyFormat".to_string()]));
+    }
+
+    #[test]
+    fn what_is_a_live_link() {
+        let with = |context: Value| is_live_link(&changed(|link| link["@context"] = context));
+        assert!(with(json!(CONTEXT)) && with(json!([CONTEXT])) && with(json!(["https://example.org/other", CONTEXT])));
+        for context in [json!("https://example.org/other"), json!(["https://example.org/other"]), json!([CONTEXT, 5]), json!([]), json!({}), Value::Null] {
+            assert!(!with(context.clone()), "{context}");
+        }
+        for member in ["@context", "created", "liveTransports"] {
+            assert!(!is_live_link(&changed(|link| { link.as_object_mut().unwrap().remove(member); })), "{member}");
+        }
+        assert!(!is_live_link(&json!([])) && !is_live_link(&Value::Null));
+    }
+
+    #[test]
+    fn a_session_without_readings_yet() {
+        let waiting = parse(include_str!("../../tests/fixtures/live-session/00-waiting.json")).unwrap();
+        assert!(is_live_link(&waiting) && Chargy::default().verify_live_link_meter_values(&waiting).is_none());
+        for values in [json!([]), json!([""]), json!([5]), json!(["OCMF|"]), Value::Null] {
+            let link = changed(|link| link["signedMeterValues"]["values"] = values.clone());
+            assert!(Chargy::default().verify_live_link_meter_values(&link).is_none(), "{values}");
+        }
+    }
+
+    fn session(live_link: &Value) -> Value {
+        Chargy::default().verify_live_link_meter_values(live_link).unwrap().json["chargingSessions"][0].clone()
+    }
+
+    /// Every key that signs readings in another notation.
+    fn rewritten(change: impl Fn(&str) -> (String, Value)) -> Value {
+        changed(|link| {
+            let operator = link["chargingStationOperator"]["publicKeys"].as_array().unwrap().iter()
+                .position(|key| key["keyUsage"].to_string().contains("signEnergyMeterValues")).unwrap();
+            for pointer in [format!("/chargingStationOperator/publicKeys/{operator}"), "/chargingStation/EVSE/energyMeter/publicKeys/0".into()] {
+                let key = link.pointer_mut(&pointer).unwrap();
+                let (value, encodings) = change(key["value"].as_str().unwrap());
+                key["value"] = value.into();
+                key["encodings"] = encodings;
+            }
+        })
+    }
+
+    #[test]
+    fn readings_with_keys_in_other_notations() {
+        let (valid, ..) = statuses(&parse(LIVE_LINK).unwrap());
+        let point = |info: &str| info[info.len() - 130..].to_string();
+        let cose = |info: &str| {
+            let point = from_hex(&point(info)).unwrap();
+            let key = CoseKey::from_coordinates(CoseCurve::P256, &point[1..33], &point[33..], Default::default()).unwrap();
+            (to_hex(&key.to_bytes().unwrap()), json!(["COSE_Key", "CBOR", "hex"]))
+        };
+        for link in [rewritten(cose), rewritten(|info| (point(info), json!(["ECPoint", "hex"])))] {
+            assert_eq!(statuses(&link), (valid, 0, 0, vec![]));
+            assert_eq!(session(&link)["verificationResult"]["status"], "ValidSignature");
+        }
+
+        // A meter on another curve, which signs all of the readings.
+        let key = TestKey::of("ECDSA-secp256k1", 9);
+        let link = changed(|link| {
+            for value in link["signedMeterValues"]["values"].as_array_mut().unwrap() {
+                let text = value.as_str().unwrap();
+                let payload = &text[5..text.rfind('|').unwrap()];
+                let signature = json!({ "SA": "ECDSA-secp256k1-SHA256", "SE": "hex", "SD": to_hex(&key.sign(payload.as_bytes())) });
+                *value = format!("OCMF|{payload}|{signature}").into();
+            }
+            let public = key.public();
+            let cose = CoseKey::from_coordinates(CoseCurve::Secp256k1, &public[1..33], &public[33..], Default::default()).unwrap();
+            link["chargingStationOperator"]["publicKeys"] = json!([]);
+            link["chargingStation"]["EVSE"]["energyMeter"]["publicKeys"] = json!([{
+                "keyUsage": ["signMeterValues"], "algorithm": "ECDSA-secp256k1", "encodings": ["COSE_Key", "CBOR", "hex"],
+                "value": to_hex(&cose.to_bytes().unwrap()),
+            }]);
+        });
+        assert_eq!(statuses(&link), (valid, 0, 0, vec![]));
+    }
+
+    #[test]
+    fn what_an_unusable_key_means_for_the_session() {
+        let dimensions = |link: &Value| session(link)["verificationResult"]["dimensions"].clone();
+        // A curve COSE has no number for.
+        let private_use = changed(|link| {
+            let point = meter_key(link)["value"].as_str().unwrap().to_string();
+            let (x, y) = point[point.len() - 128..].split_at(64);
+            meter_key(link)["value"] = format!("A40102203A00010000215820{x}225820{y}").into();
+            meter_key(link)["encodings"] = json!(["COSE_Key", "CBOR", "hex"]);
+        });
+        let (_, invalid, unknown, errors) = statuses(&private_use);
+        assert!(invalid == 0 && unknown > 0);
+        assert_eq!(errors, ["Verification_COSEKeyCurveNotExpressible"]);
+        assert_eq!(dimensions(&private_use)["publicKey"], "unsupported");
+        assert_eq!(session(&private_use)["verificationResult"]["status"], "UnknownPublicKeyFormat");
+
+        let undecodable = changed(|link| meter_key(link)["value"] = "not hexadecimal".into());
+        let found = dimensions(&undecodable);
+        assert_eq!((&found["publicKey"], &found["keyTrust"], &found["readings"]["invalid"]), (&json!("invalid"), &json!("not-evaluated"), &json!(0)));
+
+        // It is reported even where it did not matter.
+        let (valid, ..) = statuses(&parse(LIVE_LINK).unwrap());
+        let additional = changed(|link| {
+            let key = json!({ "keyUsage": ["signMeterValues"], "encodings": ["JWK"], "value": "{}" });
+            link["chargingStation"]["EVSE"]["energyMeter"]["publicKeys"].as_array_mut().unwrap().push(key);
+        });
+        assert_eq!(statuses(&additional), (valid, 0, 0, vec!["UnknownOrInvalidPublicKeyFormat".to_string()]));
     }
 }

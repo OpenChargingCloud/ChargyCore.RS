@@ -19,3 +19,5 @@ mod weierstrass;
 pub(crate) use composite::{composite_name, Composite};
 pub use ecdsa::{Curve, PublicKey, Signature};
 pub use raw::RawAlgorithm;
+#[cfg(test)]
+pub(crate) use weierstrass::tests::sign_outdated;

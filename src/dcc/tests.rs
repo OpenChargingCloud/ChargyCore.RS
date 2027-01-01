@@ -12,32 +12,33 @@ use super::{is_certificate_mcbor, is_certificate_xml, verify_session, Certificat
 macro_rules! fixture {
     ($name:literal) => { include_str!(concat!("../../tests/fixtures/dcc/", $name)) };
 }
+pub(super) use fixture;
 
-struct Case {
-    record: Value,
-    policy: TrustPolicy,
-    balance: Option<Value>,
+pub(super) struct Case {
+    pub(super) record: Value,
+    pub(super) policy: TrustPolicy,
+    pub(super) balance: Option<Value>,
 }
 
 impl Case {
-    fn new(record: &str, policy: &str, certificates: &[&str]) -> Self {
+    pub(super) fn new(record: &str, policy: &str, certificates: &[&str]) -> Self {
         let mut policy = TrustPolicy::from_json(&serde_json::from_str(policy).unwrap()).unwrap();
         policy.certificates = certificates.iter().map(|xml| Certificate { name: None, data: xml.as_bytes().to_vec() }).collect();
         let balance = json!({ "tolerance": "0.2 kWh", "coverageFactor": "2", "unlistedCorrelations": "independent" });
         Self { record: serde_json::from_str(record).unwrap(), policy, balance: Some(balance) }
     }
 
-    fn overbilling() -> Self {
+    pub(super) fn overbilling() -> Self {
         Self::new(fixture!("dc-overbilling-60kwh/session.json"), fixture!("dc-overbilling-60kwh/dcc-trust-policy.json"),
             &[fixture!("dc-overbilling-60kwh/station-meter-dcc.xml"), fixture!("dc-overbilling-60kwh/ev-inlet-meter-dcc.xml")])
     }
 
-    fn run(&self) -> Value {
+    pub(super) fn run(&self) -> Value {
         verify_session(&self.record["chargingSessions"][0], &self.record, &self.policy, self.balance.as_ref()).unwrap()
     }
 }
 
-fn codes(result: &Value) -> Vec<&str> {
+pub(super) fn codes(result: &Value) -> Vec<&str> {
     result["findings"].as_array().unwrap().iter().map(|finding| finding["code"].as_str().unwrap()).collect()
 }
 

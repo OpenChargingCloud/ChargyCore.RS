@@ -469,4 +469,43 @@ mod tests {
         let alignment = [terms(), vec![EnergyTerm::new("alignment", false, "0 J", None)]].concat();
         assert_eq!(reason(alignment, &policy()), "ALIGNMENT_UNCERTAINTY_UNAVAILABLE");
     }
+
+    /// INV-007: the variance and the decision are those of exact integers, in
+    /// whatever order the terms come.
+    #[test]
+    fn a_budget_of_integers() {
+        let mut random = crate::testing::Random::new(7);
+        let mut seen = HashSet::new();
+        for _ in 0..500 {
+            let (delta, tolerance) = (random.between(-500, 500), random.between(1, 600));
+            let (u, v) = (random.between(1, 100), random.between(1, 100));
+            // In halves, so that everything stays an integer.
+            let rho = random.between(-2, 2);
+            let variance = u * u + v * v - rho * u * v;
+            let margin = tolerance - delta.abs();
+            let beyond = margin * margin - 4 * variance;
+            let decision = if margin >= 0 && beyond >= 0 {
+                BalanceDecision::Conforming
+            } else if margin < 0 && beyond > 0 {
+                BalanceDecision::NonConforming
+            } else {
+                BalanceDecision::Indeterminate
+            };
+            seen.insert(decision.as_str());
+            let mut terms = vec![
+                EnergyTerm::new("a", true, "1000 J", Some(format!("{u} J"))),
+                EnergyTerm::new("b", false, format!("{} J", 1000 + delta), Some(format!("{v} J"))),
+            ];
+            let rho = Decimal::new(rho * 5, -1).to_fixed();
+            let policy = BalancePolicy {
+                tolerance: format!("{tolerance} J"), unlisted_are_independent: Some(false), ..correlated(&[("a", "b", &rho)])
+            };
+            for _ in 0..2 {
+                let budget = energy_balance(terms.clone(), &policy);
+                assert_eq!((budget.variance, budget.decision), (Some(variance.to_string()), decision), "{terms:?} {policy:?}");
+                terms.reverse();
+            }
+        }
+        assert_eq!(seen.len(), 3);
+    }
 }
