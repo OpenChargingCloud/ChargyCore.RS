@@ -251,7 +251,7 @@ fn reports_survive_every_notation() {
         let input = InputFile::new(format!("{}.chargy", random.below(1000)), changed);
         let options = ReportOptions {
             created_at: random.flag().then(|| random.between(0, year(2100))), audit: random.flag(),
-            ..limit(random.pick(&[">", ">=", "<"]), &random.between(1, 20_000).to_string(), "Wh")
+            ..limit(random.pick::<&str>(&[">", ">=", "<"]), &random.between(1, 20_000).to_string(), "Wh")
         };
         let local = create_report(std::slice::from_ref(&input), &options).unwrap();
         let report = local.report();
