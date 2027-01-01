@@ -318,6 +318,7 @@ pub fn ecdsa_signature(der: &[u8]) -> Result<EcdsaSignature> {
 mod tests {
     use super::*;
     use crate::bytes::from_hex;
+    use crate::testing::Random;
 
     #[test]
     fn object_identifiers() {
@@ -350,5 +351,88 @@ mod tests {
         for bad in ["30070202000102010100", "3007020200010201 01", "3006020100020101", "3006020181020101", "308106020101020101", "3080"] {
             assert!(ecdsa_signature(&from_hex(bad).unwrap()).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn every_broken_signature_has_its_reason() {
+        let signature = ecdsa_signature(&from_hex("30080202008102 0200ff").unwrap()).unwrap();
+        assert_eq!((signature.r, signature.s), (0x81u8.into(), 0xffu8.into()));
+        for (bad, reason) in [
+            ("020101", "SEQUENCE"), ("300602010102010200", "trailing data"), ("3006040101020102", "INTEGER r"),
+            ("3006020101040102", "INTEGER s"), ("3009020101020102020103", "trailing fields"), ("30050200020101", "Empty"),
+            ("30050201010200", "Empty"), ("3006020180020101", "Negative"), ("3006020101020180", "Negative"),
+            ("30070202007f020101", "Non-minimal"), ("3006020100020101", "strictly positive"), ("3006020101020100", "strictly positive"),
+            ("3006020101020101ff", "trailing data"), ("3003020101", "Truncated"),
+        ] {
+            let error = ecdsa_signature(&from_hex(bad).unwrap()).unwrap_err();
+            assert!(error.message().contains(reason), "{bad}: {error}");
+        }
+    }
+
+    #[test]
+    fn every_broken_key_has_its_reason() {
+        let ed25519 = |start: &str| format!("{start}{}", "ab".repeat(32));
+        let (trailing, unused, long) =
+            (ed25519("302a300506032b6570032100") + "00", ed25519("302a300506032b6570032101"), ed25519("30812a300506032b6570032100"));
+        for (bad, reason) in [
+            (&*trailing, "trailing data"), (&unused, "unused bits"), (&long, "Non-minimal"),
+            // The header of an element.
+            ("", "Truncated"), ("30", "Truncated"), ("3080", "Unsupported"), ("30850102030405", "Unsupported"), ("3081", "Truncated"),
+            ("308100", "Non-minimal"), ("308201", "Truncated"), ("30817f", "Non-minimal"), ("30820081", "Non-minimal"), ("30050102", "Truncated"),
+            // The structure of a key.
+            ("020101", "SEQUENCE"), ("300000", "trailing data"), ("3003020101", "AlgorithmIdentifier"),
+            ("30053003020101", "OBJECT IDENTIFIER"), ("300430020600", "Empty ASN.1 OBJECT IDENTIFIER"),
+            ("3006300406028001", "Non-minimal"), ("30053003060181", "Truncated"),
+            ("300f300d060b81ffffffffffffffffff01", "overflow"), ("300a300806022a0105000500", "trailing parameters"),
+            ("3009300706022a01020101", "Unsupported AlgorithmIdentifier parameter"),
+            ("3009300706022a01050100", "Unsupported AlgorithmIdentifier parameter"), ("3009300406022a01040100", "BIT STRING"),
+            ("300c300406022a01030200aa0500", "trailing fields"), ("3008300406022a010300", "BIT STRING is empty"),
+            ("300a300406022a01030201aa", "unused bits"), ("3009300406022a01030100", "no key material"),
+        ] {
+            let error = subject_public_key_info(&from_hex(bad).unwrap()).unwrap_err();
+            assert!(error.message().contains(reason), "{bad}: {error}");
+        }
+        let info = subject_public_key_info(&from_hex("300a3004060258030302 00ff").unwrap()).unwrap();
+        assert_eq!((&*info.algorithm_oid, info.parameter_oid, info.public_key), ("2.8.3", None, vec![0xff]));
+        let info = subject_public_key_info(&from_hex("300c30060602010205000302 00ff").unwrap()).unwrap();
+        assert_eq!((&*info.algorithm_oid, info.parameter_oid), ("0.1.2", None));
+    }
+
+    /// The invariant CHARGY-INV-012 of ChargyCore.TS.
+    #[test]
+    fn nothing_but_the_one_encoding_of_a_signature_is_accepted() {
+        let mut random = Random::new(0x012);
+        for _ in 0..200 {
+            let (r, s) = (1 + random.below(127) as u8, 1 + random.below(127) as u8);
+            let valid = [0x30, 6, 2, 1, r, 2, 1, s];
+            assert_eq!(ecdsa_signature(&valid).unwrap(), EcdsaSignature { r: r.into(), s: s.into() });
+            let length = 1 + random.below(128);
+            assert!(ecdsa_signature(&[&valid[..], &random.bytes(length)].concat()).unwrap_err().message().contains("trailing data"));
+            assert!(ecdsa_signature(&valid[..random.below(valid.len())]).is_err());
+            assert!(ecdsa_signature(&[0x30, 7, 2, 2, 0, r, 2, 1, s]).is_err());
+        }
+    }
+
+    /// Whatever is accepted is the only encoding of what was read.
+    #[test]
+    fn random_bytes_are_no_panic() {
+        let key = from_hex(&format!("3059301306072a8648ce3d020106082a8648ce3d03010703420004{}", "11".repeat(64))).unwrap();
+        let signature = [0x30, 6, 2, 1, 1, 2, 1, 1];
+        let mut random = Random::new(0xc4a2_6101);
+        let mut accepted = (0, 0);
+        for round in 0..2_000 {
+            let bytes = if round % 2 == 0 { random.damage(&key, 4) } else { let length = random.below(140); random.bytes(length) };
+            if let Ok(info) = subject_public_key_info(&bytes) {
+                accepted.0 += 1;
+                assert!(!info.public_key.is_empty() && bytes.ends_with(&info.public_key));
+            }
+            let bytes = random.damage(&signature, 1);
+            if let Ok(EcdsaSignature { r, s }) = ecdsa_signature(&bytes) {
+                accepted.1 += 1;
+                let integer = |value: &BigUint| element(INTEGER, &value.to_bytes_be());
+                assert_eq!(element(SEQUENCE, &[integer(&r), integer(&s)].concat()), bytes);
+            }
+        }
+        assert!(accepted.0 > 100 && accepted.1 > 100, "{accepted:?}");
     }
 }

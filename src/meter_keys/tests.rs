@@ -6,7 +6,17 @@
 
 use std::sync::{Arc, Mutex};
 
+use vanaheimr_cose::ecdsa::{ec2_public_key_for, ecdsa_sign};
+use vanaheimr_cose::eddsa::{eddsa_public_key_for, eddsa_sign};
+use vanaheimr_cose::mldsa::{mldsa_public_key_for, mldsa_sign, MldsaParam};
+use vanaheimr_cose::CoseCurve;
+
+use super::session::material;
 use super::*;
+use crate::bytes::{from_base64, from_hex, sha256, sha384, sha512, to_hex};
+use crate::crypto::composite::tests::{der, sign as sign_composite};
+use crate::crypto::der::{encode_ec_public_key_info, encode_public_key_info};
+use crate::crypto::{Composite, RawAlgorithm};
 use crate::formats::ocmf::{self, ExternalKey};
 use crate::json::{json, parse, JsonExt, Value};
 use crate::model::Parsed;
@@ -355,4 +365,324 @@ fn proofs_belong_to_one_session() {
         [json!(["invalid-evidence", [["session", "proof-rejected"], ["session", "invalid-json"]]])]);
     // Two proofs under one name have no single meaning.
     assert!(checks(&verifier, &record(one, r#","poiEvidence":{},"poiEvidence":{}"#)).is_empty());
+}
+
+/// Signs the payload of a document again with the key of another meter, whose
+/// SubjectPublicKeyInfo is the second part.
+fn resigned(document: &str, algorithm: &str) -> (String, String) {
+    let payload = &document[document.find('|').unwrap() + 1..document.rfind('|').unwrap()];
+    let bytes = payload.as_bytes();
+    let ecdsa = |curve, oid, hash: Vec<u8>, seed: &[u8]| (
+        der(&ecdsa_sign(curve, &hash, seed).unwrap()), encode_ec_public_key_info(oid, &ec2_public_key_for(curve, seed).unwrap()),
+    );
+    let edwards = |curve, kind: RawAlgorithm, seed: &[u8]| (
+        eddsa_sign(curve, bytes, seed).unwrap(), encode_public_key_info(kind.oid(), None, &eddsa_public_key_for(curve, seed).unwrap()),
+    );
+    let lattice = |param, kind: RawAlgorithm| (
+        mldsa_sign(param, bytes, &[7; 32], &[]).unwrap(), encode_public_key_info(kind.oid(), None, &mldsa_public_key_for(param, &[7; 32]).unwrap()),
+    );
+    let mut hash = "";
+    let (signature, spki) = match algorithm {
+        "ECDSA-secp256k1" => { hash = "-SHA256"; ecdsa(CoseCurve::Secp256k1, "1.3.132.0.10", sha256(bytes), &[7; 32]) }
+        "ECDSA-secp256r1" => { hash = "-SHA256"; ecdsa(CoseCurve::P256, "1.2.840.10045.3.1.7", sha256(bytes), &[7; 32]) }
+        "ECDSA-secp384r1" => { hash = "-SHA384"; ecdsa(CoseCurve::P384, "1.3.132.0.34", sha384(bytes), &[7; 48]) }
+        "ECDSA-secp521r1" => { hash = "-SHA512"; ecdsa(CoseCurve::P521, "1.3.132.0.35", sha512(bytes), &[1; 66]) }
+        "EdDSA-Ed25519" => edwards(CoseCurve::Ed25519, RawAlgorithm::Ed25519, &[7; 32]),
+        "EdDSA-Ed448" => edwards(CoseCurve::Ed448, RawAlgorithm::Ed448, &[7; 57]),
+        "ML-DSA-44" => lattice(MldsaParam::MlDsa44, RawAlgorithm::MlDsa44),
+        "ML-DSA-65" => lattice(MldsaParam::MlDsa65, RawAlgorithm::MlDsa65),
+        "ML-DSA-87" => lattice(MldsaParam::MlDsa87, RawAlgorithm::MlDsa87),
+        name => {
+            let (signature, key) = sign_composite(name, bytes);
+            (signature, encode_public_key_info(Composite::from_name(name).unwrap().oid, None, &key))
+        }
+    };
+    (format!("OCMF|{payload}|{}", json!({ "SA": format!("{algorithm}{hash}"), "SE": "hex", "SD": to_hex(&signature) })), to_hex(&spki))
+}
+
+fn originals() -> [String; 2] {
+    let container = parse(SESSION).unwrap();
+    ["ocmfBegin", "ocmfEnd"].map(|name| container.str_at(name).unwrap().into())
+}
+
+/// The record of these documents, which names this key or none.
+fn record_of(documents: &[&str], key: Option<&str>) -> Value {
+    let key = ExternalKey { value: key, encoding: Some("hex") };
+    match ocmf::parse_all(Chargy::default().i18n(), documents, &[key], &Value::Null) {
+        Parsed::Record(record) => record.json,
+        Parsed::Failed(e) => panic!("{e:?}"),
+    }
+}
+
+fn with_key(binding: MeterKeyBinding, algorithm: &str, spki: &str) -> MeterKeyBinding {
+    let encodings = ["SubjectPublicKeyInfo", "DER", "hex"].map(Into::into).to_vec();
+    MeterKeyBinding { key: BoundKey { value: spki.into(), algorithm: algorithm.into(), encodings, ..binding.key }, ..binding }
+}
+
+fn bound(session: &Value, binding: &MeterKeyBinding) -> BoundResult {
+    verify_session_with_meter_key(Chargy::default().i18n(), session, binding, NOW)
+}
+
+fn set_key(session: &mut Value, reading: usize, key: Value, encoding: &str) {
+    let document = &mut session["measurements"][0]["values"][reading]["ocmfDocument"];
+    document["publicKey"] = key;
+    document["publicKeyEncoding"] = encoding.into();
+}
+
+/// The key of the fixture with one coordinate only.
+fn compressed() -> String {
+    let spki = from_base64(parse(SESSION).unwrap().str_at("publicKey").unwrap());
+    let sign = if spki[spki.len() - 1].is_multiple_of(2) { "02" } else { "03" };
+    format!("3039301306072a8648ce3d020106082a8648ce3d030107032200{sign}{}", to_hex(&spki[27..59]))
+}
+
+#[test]
+fn a_session_needs_its_signed_documents() {
+    let record = record(SESSION);
+    let session = &record["chargingSessions"][0];
+    let values = |session: &Value| session["measurements"].as_array().unwrap().clone();
+    assert_eq!(material(&values(session)).unwrap().documents, originals());
+    let error = |change: fn(&mut Value)| {
+        let mut session = session.clone();
+        change(&mut session["measurements"][0]["values"][0]["ocmfDocument"]);
+        let error = material(&values(&session)).map(|_| ()).unwrap_err().to_string();
+        let result = bound(&session, &both());
+        assert_eq!((result.status, &result.detail), (BoundStatus::Unsupported, &error));
+        error
+    };
+    assert!(material(&[]).map(|_| ()).unwrap_err().to_string().contains("Exactly one meter"));
+    assert!(error(|d| *d = Value::Null).contains("Original OCMF documents are required"));
+    assert!(error(|d| d["raw"] = Value::Null).contains("Original OCMF documents are required"));
+    assert!(error(|d| { d["publicKey"] = "AAAA".into(); d["publicKeyEncoding"] = "pem".into(); }).contains("hex/base64 SPKI"));
+    assert!(error(|d| { d["publicKey"].as_object_mut().unwrap().remove("value"); }).contains("explicitly encoded container key"));
+}
+
+#[test]
+fn the_session_the_key_and_the_signed_text_have_to_match() {
+    use BoundStatus::*;
+    let record = record(SESSION);
+    let session = &record["chargingSessions"][0];
+    let with_binding = |change: fn(&mut MeterKeyBinding)| {
+        let mut binding = both();
+        change(&mut binding);
+        bound(session, &binding).status
+    };
+    assert_eq!(with_binding(|_| ()), Verified);
+    assert_eq!(with_binding(|b| b.meter_serial_number = "OTHER-METER-SERIAL".into()), IdentityConflict);
+    assert_eq!(with_binding(|b| b.meter_serial_number.clear()), IdentityConflict);
+    assert_eq!(with_binding(|b| b.evse_id = "DE*OTHER*E1".into()), IdentityConflict);
+    assert_eq!(with_binding(|b| b.evidence.measurement_times = vec![START]), IdentityConflict);
+    assert_eq!(with_binding(|b| b.evidence.measurement_times = vec![START, END + 1]), IdentityConflict);
+    assert_eq!(with_binding(|b| b.evidence.verified_at = NOW + 1), EvidenceExpired);
+    assert_eq!(with_binding(|b| b.signature_method = Some("GDF".into())), Unsupported);
+    assert_eq!(with_binding(|b| *b = with_key(b.clone(), "ECDSA-secp256r1", "not-valid-hex-ZZZ")), Unsupported);
+    assert_eq!(with_binding(|b| *b = with_key(b.clone(), "ECDSA-secp256r1", &compressed())), Unsupported);
+    assert_eq!(with_binding(|b| b.key.algorithm = "ECDSA-secp384r1".into()), Unsupported);
+
+    let with_session = |change: fn(&mut Value)| {
+        let mut session = session.clone();
+        change(&mut session);
+        bound(&session, &both()).status
+    };
+    assert_eq!(with_session(|s| s["measurements"][0]["energyMeterId"] = "OTHER".into()), IdentityConflict);
+    assert_eq!(with_session(|s| {
+        let mut other = s["measurements"][0].clone();
+        other["energyMeterId"] = "OTHER".into();
+        s["measurements"].as_array_mut().unwrap().push(other);
+    }), Unsupported);
+    assert_eq!(with_session(|s| for reading in s["measurements"][0]["values"].as_array_mut().unwrap() {
+        reading["ocmfDocument"]["raw"] = "OCMF|{broken-json}|{}".into();
+    }), Unsupported);
+    // The key of the record only counts when it can be compared.
+    assert_eq!(with_session(|s| set_key(s, 0, "not-valid-hex-ZZZ".into(), "hex")), Unsupported);
+    assert_eq!(with_session(|s| set_key(s, 0, compressed().into(), "hex")), Unsupported);
+    assert_eq!(with_session(|s| {
+        let spki = to_hex(&from_base64(&both().key.value));
+        set_key(s, 0, spki.to_uppercase().into(), "hex");
+    }), Verified);
+}
+
+#[test]
+fn what_the_meter_did_not_sign_is_no_identification() {
+    let status = |from: &str, to: &str| {
+        let documents = originals().map(|text| {
+            let changed = text.replace(from, to);
+            assert_ne!(text, changed);
+            resigned(&changed, "ECDSA-secp256r1")
+        });
+        let key = &documents[0].1;
+        let record = record_of(&[&documents[0].0, &documents[1].0], Some(key));
+        let mut session = record["chargingSessions"][0].clone();
+        assert_eq!(session["measurements"][0]["values"][1]["result"]["status"], "ValidSignature");
+        // What the file says itself is not signed.
+        session["EVSEId"] = both().evse_id.into();
+        bound(&session, &with_key(both(), "ECDSA-secp256r1", key)).status
+    };
+    assert_eq!(status("Demo meter", "Other meter"), BoundStatus::Verified);
+    assert_eq!(status("\"EVSEID\"", "\"evseid\""), BoundStatus::Verified);
+    assert_eq!(status("\"EVSEID\"", "\"CBIDC\""), BoundStatus::IdentityConflict);
+    assert_eq!(status("\"CT\":\"EVSEID\",", ""), BoundStatus::IdentityConflict);
+    assert_eq!(status("DE*POI*E1*1", "DE*POI*E1*2"), BoundStatus::IdentityConflict);
+    assert_eq!(status("\"CI\":\"DE*POI*E1*1\",", ""), BoundStatus::IdentityConflict);
+
+    // A document of another kind of key, when the record names no key.
+    let documents = originals().map(|text| resigned(&text, "ECDSA-secp384r1").0);
+    let record = record_of(&[&documents[0], &documents[1]], None);
+    let result = bound(&record["chargingSessions"][0], &both());
+    assert_eq!(result.status, BoundStatus::Unsupported);
+    assert!(result.detail.contains("signature algorithm"), "{}", result.detail);
+}
+
+#[test]
+fn part_of_a_session() {
+    let [begin, end] = originals();
+    let key = to_hex(&from_base64(&both().key.value));
+    for (document, phase) in [(&begin, ReadingPhase::StartOnly), (&end, ReadingPhase::Partial)] {
+        let record = record_of(&[document], Some(&key));
+        let result = bound(&record["chargingSessions"][0], &both());
+        assert_eq!((result.status, result.reading_phase, result.signature_count), (BoundStatus::Verified, phase, 1));
+    }
+}
+
+#[test]
+fn keys_of_every_algorithm() {
+    for algorithm in [
+        "ECDSA-secp256k1", "ECDSA-secp256r1", "ECDSA-secp384r1", "ECDSA-secp521r1", "EdDSA-Ed25519", "EdDSA-Ed448", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87",
+        "MLDSA44-Ed25519-SHA512", "MLDSA65-Ed25519-SHA512", "MLDSA65-ECDSA-P384-SHA512", "MLDSA87-ECDSA-P384-SHA512", "MLDSA87-Ed448-SHAKE256",
+    ] {
+        let [(begin, spki), (end, _)] = originals().map(|text| resigned(&text, algorithm));
+        let binding = with_key(both(), algorithm, &spki);
+        for key in [Some(&spki[..]), None] {
+            let record = record_of(&[&begin, &end], key);
+            let result = bound(&record["chargingSessions"][0], &binding);
+            assert_eq!((result.status, result.signature_count), (BoundStatus::Verified, 2), "{algorithm}: {}", result.detail);
+            let found = dimensions(&record, policy(vec![binding.clone()]));
+            assert_eq!(found["keyTrust"], "verified", "{algorithm}");
+            assert_eq!(found["signature"], if key.is_some() { "valid" } else { "not-evaluated" }, "{algorithm}");
+            for document in found["keyEvidence"]["documents"].as_array().unwrap() {
+                assert_eq!(document["sources"][0]["spkiSha256"], to_hex(&sha256(&from_hex(&spki).unwrap())), "{algorithm}");
+            }
+        }
+        let forged = record_of(&[&begin, &end.replace("\"RV\":1011", "\"RV\":1012")], Some(&spki));
+        let result = bound(&forged["chargingSessions"][0], &binding);
+        assert_eq!((result.status, result.signatures_valid), (BoundStatus::InvalidSignature, false), "{algorithm}");
+        assert!(!result.historically_attested);
+        assert_eq!(trust(&forged, vec![binding]), "invalid-signature", "{algorithm}");
+    }
+}
+
+#[test]
+fn another_key_in_the_record_is_a_conflict() {
+    let other = resigned(&originals()[0], "ECDSA-secp256r1").1;
+    let mut session = record(SESSION)["chargingSessions"][0].clone();
+    set_key(&mut session, 1, other.into(), "hex");
+    let result = bound(&session, &both());
+    // The signatures are valid with the key of the binding nevertheless.
+    assert_eq!((result.status, result.signatures_valid, result.historically_attested), (BoundStatus::KeyConflict, true, true));
+}
+
+#[test]
+fn a_changed_document_is_not_attested() {
+    let [begin, end] = originals();
+    let record = record_of(&[&begin, &end.replace("1011", "1012")], None);
+    let (start, stop) = (binding(&[START], "RNO-1"), binding(&[END], "RNO-1"));
+    let chargy = Chargy::default();
+    let result = verify_historical_session(chargy.i18n(), &record["chargingSessions"][0], &[start, stop], NOW).unwrap();
+    assert!(!result.is_verified() && !result.signatures_valid());
+    assert_eq!(result.checks.iter().map(|check| check.historically_attested).collect::<Vec<_>>(), [true, false]);
+}
+
+#[test]
+fn a_meter_gets_another_key() {
+    let [begin, end] = originals();
+    let (end, new) = resigned(&end, "ECDSA-secp256r1");
+    let old = to_hex(&from_base64(&both().key.value));
+    let bindings = vec![binding(&[START], "RNO-1"), with_key(binding(&[END], "RNO-1"), "ECDSA-secp256r1", &new)];
+    // A container has one key for both documents.
+    let mut record = record_of(&[&begin, &end], Some(&old));
+    let evidence = |record: &Value| dimensions(record, policy(bindings.clone()));
+    let found = evidence(&record);
+    assert_eq!((&found["signature"], &found["keyTrust"]), (&json!("invalid"), &json!("key-conflict")));
+    let documents = found["keyEvidence"]["documents"].as_array().unwrap();
+    assert_eq!(documents.iter().map(|d| &d["signaturesValid"]).collect::<Vec<_>>(), [true, true]);
+
+    set_key(&mut record["chargingSessions"][0], 1, new.clone().into(), "hex");
+    let found = evidence(&record);
+    assert_eq!(found["keyTrust"], "verified");
+    let used: Vec<_> = found["keyEvidence"]["documents"].as_array().unwrap().iter()
+        .map(|document| document["sources"][0]["spkiSha256"].as_str().unwrap().to_string()).collect();
+    assert_eq!(used, [&old, &new].map(|key| to_hex(&sha256(&from_hex(key).unwrap()))));
+    // Exchanged bindings fit neither document.
+    let exchanged = vec![binding(&[END], "RNO-1"), with_key(binding(&[START], "RNO-1"), "ECDSA-secp256r1", &new)];
+    assert_ne!(trust(&record, exchanged), "verified");
+}
+
+#[test]
+fn one_document_has_one_key() {
+    let [begin, end] = originals();
+    let reading = |text: &str| text[text.find("\"RD\":[").unwrap() + 6..text.find("]}|").unwrap()].to_string();
+    let both_readings = begin.replace(&reading(&begin), &format!("{},{}", reading(&begin), reading(&end)));
+    let (document, key) = resigned(&both_readings, "ECDSA-secp256r1");
+    let record = record_of(&[&document], Some(&key));
+    let chargy = Chargy::default();
+    let verify = |second: &str| {
+        let bindings = [(START, &key[..]), (END, second)].map(|(time, key)| with_key(binding(&[time], "RNO-1"), "ECDSA-secp256r1", key));
+        verify_historical_session(chargy.i18n(), &record["chargingSessions"][0], &bindings, NOW)
+    };
+    let result = verify(&key).unwrap();
+    assert!(result.is_verified());
+    assert_eq!((result.signature_count(), result.measurement_count()), (1, 2));
+    let old = to_hex(&from_base64(&both().key.value));
+    assert!(verify(&old).unwrap_err().to_string().contains("silently switch meter keys"));
+}
+
+#[test]
+fn a_current_key_is_not_a_historical_one() {
+    let record = record(SESSION);
+    let mut snapshot = both();
+    snapshot.evidence.association = Association::CurrentSnapshot;
+    let trusted = |revocations: Vec<Revocation>| {
+        let requirements = Requirements { revocations, ..Requirements::new(Association::CurrentSnapshot, NOW) };
+        trust_with(&record, requirements, snapshot.clone())
+    };
+    assert_eq!(trusted(Vec::new()), "current-only");
+    let spki_sha256 = to_hex(&sha256(&from_base64(&snapshot.key.value)));
+    assert_eq!(trusted(vec![Revocation { spki_sha256: spki_sha256.clone(), effective_at: NOW + 1 }]), "current-only");
+    assert_eq!(trusted(vec![Revocation { spki_sha256, effective_at: NOW }]), "revoked");
+
+    let result = bound(&record["chargingSessions"][0], &snapshot);
+    assert_eq!((result.status, result.historically_attested), (BoundStatus::Verified, false));
+    // Neither kind of binding stands in for the other.
+    for (required, binding) in [(Association::HistoricalAttestation, snapshot), (Association::CurrentSnapshot, both())] {
+        let policy = MeterKeyPolicy { requirements: Requirements::new(required, NOW), source: KeySource::Bindings(vec![binding]) };
+        assert!(Chargy::default().with_meter_key_policy(policy).is_err());
+    }
+}
+
+fn trust_with(record: &Value, requirements: Requirements, binding: MeterKeyBinding) -> Value {
+    dimensions(record, MeterKeyPolicy { requirements, source: KeySource::Bindings(vec![binding]) })["keyTrust"].clone()
+}
+
+#[test]
+fn files_do_not_share_their_proofs() {
+    let plain = record(SESSION);
+    let mut proven = plain.clone();
+    proven["chargingSessions"][0]["publicKeyEvidence"] = json!([{ "@context": "example" }]);
+    let policy = || MeterKeyPolicy {
+        requirements: Requirements::new(Association::HistoricalAttestation, NOW),
+        source: KeySource::EmbeddedProofs(vec![Verifier::new(&"1".repeat(64), accept)]),
+    };
+    let trust = |records: &[&Value]| {
+        let files: Vec<_> = records.iter().enumerate().map(|(i, record)| InputFile::new(format!("{i}.json"), record.to_string())).collect();
+        match Chargy::default().with_meter_key_policy(policy()).unwrap().verify(&files) {
+            Outcome::Record(record) => record.json.items("chargingSessions")
+                .map(|session| session["verificationResult"]["dimensions"]["keyTrust"].as_str().unwrap().to_string()).collect::<Vec<_>>(),
+            other => panic!("{other:?}"),
+        }
+    };
+    let alone = (trust(&[&proven]).remove(0), trust(&[&plain]).remove(0));
+    assert_eq!(alone.0, "verified");
+    assert_ne!(alone.1, "verified");
+    assert_eq!(trust(&[&proven, &plain]), [alone.0.clone(), alone.1.clone()]);
+    assert_eq!(trust(&[&plain, &proven]), [alone.1, alone.0]);
 }

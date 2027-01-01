@@ -375,4 +375,45 @@ mod tests {
         assert!(parse_without_duplicate_keys(r#"{"RV":1,"\u0052V":2}"#).is_err());
         assert!(parse_without_duplicate_keys(r#"{"a":{"b":1},"c":[{"b":"a"},{"b":"\"a"}]}"#).is_ok());
     }
+
+    #[test]
+    fn canonical_json_escapes_as_little_as_possible() {
+        for (text, expected) in [
+            (r#"{"z":1,"a":true,"n":{"b":2,"a":1}}"#, r#"{"a":true,"n":{"a":1,"b":2},"z":1}"#),
+            (r#"[{"z":1,"a":2},"text",null,false]"#, r#"[{"a":2,"z":1},"text",null,false]"#),
+            (r#"{"\u0022":"\"","\n":"\u000a\t\b\f\r","\u00e4":"\u00E4"}"#, "{\"\\n\":\"\\n\\t\\b\\f\\r\",\"\\\"\":\"\\\"\",\"ä\":\"ä\"}"),
+            (r#"["\u0001\u001F\u007f\u2028","\/","\\"]"#, "[\"\\u0001\\u001f\u{7f}\u{2028}\",\"/\",\"\\\\\"]"),
+            (r#"{"z":"https://example.org/z?b=2&a=1#f","t":"2026-06-07T02:30:00.123+02:00"}"#,
+             r#"{"t":"2026-06-07T02:30:00.123+02:00","z":"https://example.org/z?b=2&a=1#f"}"#),
+        ] {
+            let value = parse(text).unwrap();
+            assert_eq!(canonical(&value), expected);
+            // It is its own canonical form.
+            assert_eq!(canonical(&parse(expected).unwrap()), expected);
+        }
+        assert_eq!(canonical(&parse(r#"{"a":"ä"}"#).unwrap()).as_bytes(), [123, 34, 97, 34, 58, 34, 195, 164, 34, 125]);
+        for bad in ["", "NaN", "Infinity", "undefined", "{\"a\":undefined}", "[1,]", "{'a':1}", "1 2"] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    /// The invariant CHARGY-INV-010 of ChargyCore.TS.
+    #[test]
+    fn duplicate_keys_on_every_level() {
+        let mut random = crate::testing::Random::new(0x010);
+        for depth in 0..24 {
+            let key = format!("k{}", random.next());
+            // The same key in different notations.
+            let escaped = format!("\\u006b{}", &key[1..]);
+            let around = |content: String| (0..depth).fold(content, |inner, level| match level % 3 {
+                0 => format!(r#"{{"a":1,"b":{inner}}}"#),
+                1 => format!("[{inner}]"),
+                _ => format!(r#"{{"b":[1,{inner},"\"{{"]}}"#),
+            });
+            for (first, second) in [(&key, &key), (&key, &escaped), (&escaped, &key)] {
+                assert!(parse_without_duplicate_keys(&around(format!(r#"{{"{first}":1,"c":2,"{second}":1}}"#))).is_err(), "{depth} {second}");
+            }
+            assert!(parse_without_duplicate_keys(&around(format!(r#"{{"{key}":1,"c":{{"{key}":1}}}}"#))).is_ok(), "{depth}");
+        }
+    }
 }

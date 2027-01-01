@@ -10,6 +10,8 @@
 mod archive;
 mod keys;
 mod media;
+#[cfg(test)]
+mod tests;
 
 pub(crate) use archive::unpack_archives;
 pub(crate) use keys::{key_id_from_file_name, parse_key_file, KeyFile};

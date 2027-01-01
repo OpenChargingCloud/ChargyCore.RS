@@ -36,7 +36,7 @@ pub struct ReplayRecord {
     pub(crate) original_report_sha256: String,
     /// Of the canonical report of the repeated verification.
     pub(crate) actual_report_sha256: String,
-    /// Of the policy file in the package.
+    /// Of the policy the verification was repeated with.
     pub(crate) policy_sha256: String,
     pub(crate) manifest_signature: ManifestSignature,
     pub(crate) implementation: Software,

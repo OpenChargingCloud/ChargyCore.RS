@@ -22,10 +22,16 @@ mod history;
 mod identity;
 mod log;
 mod long_term;
+#[cfg(test)]
+mod long_term_tests;
 mod package;
+#[cfg(test)]
+mod package_tests;
 mod policy;
 mod quorum;
 mod report;
+#[cfg(test)]
+mod report_tests;
 mod rfc3161;
 mod rounds;
 #[cfg(test)]

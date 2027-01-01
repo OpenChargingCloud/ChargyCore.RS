@@ -4,15 +4,18 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-use vanaheimr_cose::{CoseAlgorithm, CoseCurve, CoseKey, Sign1Options, VerifyOptions};
+use metrological_cbor::CborValue;
+use vanaheimr_cose::{CoseAlgorithm, CoseCurve, CoseHeaders, CoseKey, CoseSign1, Sign1Options, VerifyOptions};
 
 use super::dual_record::{reconcile, DualRecord};
 use super::mcbor::{self, JsonSignatures};
 use super::*;
 use crate::bytes::{from_hex, sha256, to_hex};
+use crate::decimal::Decimal;
 use crate::document_signatures::collect_public_keys;
 use crate::json::parse;
 use crate::model::Record;
+use crate::testing::fixture_text;
 use crate::Chargy;
 
 const FULL: &str = include_str!("../../tests/fixtures/ev/full-session-ctr-ev.json");
@@ -278,4 +281,167 @@ fn signing_and_countersigning() {
     let message = mcbor::countersign(&message, &station, &Sign1Options::default(), None).unwrap();
     let result = mcbor::verify(&message, &vehicle, Some(&station), &VerifyOptions::default(), true);
     assert_eq!((result.payload, result.countersigned), (Some(json!({ "value": "5.0 kWh" })), Some(true)));
+}
+
+fn cose_key(curve: CoseCurve, algorithm: &str, scalar: u8) -> CoseKey {
+    let size = if curve == CoseCurve::P521 { 66 } else { 32 };
+    let mut private = vec![0; size];
+    private[size - 1] = scalar;
+    CoseKey::from_private_scalar(curve, &private, Default::default()).unwrap().with_algorithm(CoseAlgorithm::from_name(algorithm).unwrap())
+}
+
+#[test]
+fn a_vehicle_with_p521_and_two_countersignatures() {
+    let vehicle = cose_key(CoseCurve::P521, "ES512", 17);
+    let (station, stranger) = (cose_key(CoseCurve::P256, "ES256", 18), cose_key(CoseCurve::P256, "ES256", 19));
+    let confirmation = json!({
+        "sequenceNumber": 1, "decision": "rejected", "description": { "en": "3.85 kWh too much" },
+        "stationReadingRef": { "reading": "(1307.620 ±0.350) kWh, k=2" }, "comparisonSummary": { "residual": "3.740 kWh" },
+    });
+    let sign = |key| mcbor::sign(&confirmation, key, &Sign1Options::default(), JsonSignatures::Preserve).unwrap();
+    let countersign = |message: &[u8], key| mcbor::countersign(message, key, &Sign1Options::default(), None).unwrap();
+    let verify = |message: &[u8]| mcbor::verify(
+        message, &vehicle.public_key().unwrap(), Some(&station.public_key().unwrap()), &VerifyOptions::default(), true);
+
+    let both = countersign(&countersign(&sign(&vehicle), &stranger), &station);
+    let result = verify(&both);
+    assert_eq!((result.primary_verified, result.algorithm, result.payload.as_ref()), (true, Some("ES512"), Some(&confirmation)));
+    let failed: Vec<_> = result.countersignatures.iter().map(|counter| counter.failure.is_some()).collect();
+    assert_eq!((failed, result.countersigned), (vec![true, false], Some(true)));
+    assert_eq!(verify(&countersign(&sign(&vehicle), &stranger)).countersigned, Some(false));
+
+    // A signature of another vehicle does not become valid by a countersignature.
+    let result = verify(&countersign(&sign(&cose_key(CoseCurve::P521, "ES512", 20)), &station));
+    assert_eq!((result.primary_verified, result.payload, result.countersigned), (false, None, Some(true)));
+}
+
+#[test]
+fn a_payload_next_to_its_signature() {
+    let (vehicle, station) = (cose_key(CoseCurve::P256, "ES256", 17), cose_key(CoseCurve::P256, "ES256", 18));
+    let reading = json!({ "timestamp": "2026-12-03T12:10:00Z", "value": "25.000 kWh", "uptime": "1200 s" });
+    let payload = mcbor::encode(&reading, JsonSignatures::Preserve).unwrap();
+    let detached = Sign1Options { detach_payload: true, ..Sign1Options::default() };
+    let message = mcbor::sign(&reading, &vehicle, &detached, JsonSignatures::Preserve).unwrap();
+    let message = mcbor::countersign(&message, &station, &Sign1Options::default(), Some(&payload)).unwrap();
+    let verify = |message: &[u8], payload: Option<&[u8]>| {
+        let options = VerifyOptions { detached_payload: payload, ..VerifyOptions::default() };
+        mcbor::verify(message, &vehicle, Some(&station), &options, true)
+    };
+    let result = verify(&message, Some(&payload));
+    assert_eq!((result.payload, result.countersigned), (Some(reading), Some(true)));
+    let changed = mcbor::encode(&json!({ "value": "26.000 kWh" }), JsonSignatures::Preserve).unwrap();
+    for payload in [None, Some(&changed[..])] {
+        let result = verify(&message, payload);
+        assert_eq!((result.primary_verified, result.payload), (false, None));
+    }
+
+    // {"value": "25 kWh"} without the tag is signed, but no quantity.
+    let plain = b"\xa1\x65value\x6625 kWh";
+    let message = CoseSign1::sign(plain, &vehicle, &detached).unwrap().to_bytes().unwrap();
+    let result = verify(&message, Some(plain));
+    assert_eq!((result.primary_verified, result.is_verified()), (true, false));
+    assert!(result.failure.unwrap().contains("44252"));
+}
+
+#[test]
+fn malformed_messages() {
+    let vehicle = cose_key(CoseCurve::P256, "ES256", 17);
+    let verify = |message: &[u8]| mcbor::verify(message, &vehicle, None, &VerifyOptions::default(), true);
+    let result = verify(&[0xff, 0, 1]);
+    assert!(!result.primary_verified && result.failure.is_some());
+
+    let payload = mcbor::encode(&json!({ "value": "1.500 kWh" }), JsonSignatures::Preserve).unwrap();
+    let signed = CoseSign1::sign(&payload, &vehicle, &Sign1Options::default()).unwrap();
+    // Label 11 is for countersignatures, not for a number.
+    let header = CoseHeaders::new(vec![(CborValue::Int(11.into()), CborValue::Int(42.into()))]).unwrap();
+    let message = CoseSign1 { unprotected_header: header, ..signed.clone() }.to_bytes().unwrap();
+    let result = verify(&message);
+    assert_eq!((result.primary_verified, result.is_verified()), (true, false));
+    assert!(result.failure.unwrap().to_lowercase().contains("countersignature"));
+
+    // {1: true} names no algorithm.
+    let message = CoseSign1 { protected_header_bytes: vec![0xa1, 1, 0xf5], ..signed }.to_bytes().unwrap();
+    let result = verify(&message);
+    assert!(!result.primary_verified && !result.is_verified() && result.failure.is_some());
+}
+
+#[test]
+fn which_members_are_quantities() {
+    for (pointer, expected) in [
+        ("/energyMeters/0/estimatedRelativeUncertainty", true), ("/sampleMerkleRoot/sampleInterval", true), ("/values/0/value", true),
+        ("/values/0/contextTelemetry/socPercent", true), ("/clockSample/peerSystemUptime", true), ("/request/maxTimeDeviation", true),
+        ("/recurrence/interval", true), ("/comparisonSummary/anything", true), ("/charge/interval", false), ("/description/value", false),
+        ("/name", false), ("/values/0/errors/0/value", false), ("/publicKeys/0/value", false), ("/values/0/signatures/0/value", false),
+        ("/comparisonSummary", false), ("/values/0", false), ("value", false), ("", false),
+    ] {
+        assert_eq!(mcbor::is_quantity(pointer), expected, "{pointer}");
+    }
+}
+
+/// INV-006: the energy of a station is exact, whatever its unit and scale.
+#[test]
+fn the_energy_of_a_station_is_exact() {
+    const UNITS: [(&str, i64, i64); 9] = [
+        ("Wh", 3600, 0), ("WATT_HOUR", 3600, 0), ("kWh", 3_600_000, 0), ("MWh", 3_600_000_000, 0), ("mWh", 36, -1),
+        ("J", 1, 0), ("kJ", 1000, 0), ("MJ", 1_000_000, 0), ("mJ", 1, -3),
+    ];
+    let mut random = crate::testing::Random::new(6);
+    for _ in 0..500 {
+        let (unit, factor, power) = *random.pick(&UNITS);
+        let start: String = (0..random.between(1, 70)).map(|_| char::from(b'0' + random.below(10) as u8)).collect();
+        let start = Decimal::parse(&format!("9{start}")).unwrap();
+        let (delta, scale, scaled) = (random.between(-1_000_000, 1_000_000), random.between(-18, 18), random.flag());
+        let expected = Decimal::new(i128::from(delta) * i128::from(factor), power + if scaled { 0 } else { scale });
+        let series = json!({
+            "energyMeterId": "test", "obis": "1-0:1.8.0", "unit": unit, "unitEncoded": if unit.ends_with('J') { 25 } else { 30 },
+            "scale": scale, "alreadyScaled": scaled, "values": [
+                { "timestamp": "2026-01-01T00:00:00Z", "value": start.to_fixed() },
+                { "timestamp": "2026-01-01T00:00:01Z", "value": start.add(&delta.into()).to_fixed() },
+            ]
+        });
+        let energy = crate::energy::delta_energy(&json!({ "@id": "test" }), &series);
+        assert_eq!(energy.map(|joules| joules.to_fixed()).ok(), Some(expected.to_fixed()), "{series}");
+    }
+}
+
+/// Forty minutes with a reading every two minutes, countersigned confirmations
+/// for all of them, and a vehicle that heats while it is charged.
+#[test]
+fn long_sessions() {
+    for (file, rejected, difference) in [("winter-heating", 0, "2.114 kWh"), ("station-deviation", 8, "7.314 kWh")] {
+        let record = parse(&fixture_text(&format!("ev/dc-session-40min-{file}.json"))).unwrap();
+        let keys = collect_public_keys(&record);
+        let (result, _) = verify(&record, &keys);
+        let clocks: Vec<_> = result.items("clockComparisonResults").collect();
+        assert_eq!(clocks.len(), 1);
+        let expected = [("status", json!("valid")), ("sampleCount", json!(5)), ("chainValid", json!(true)),
+                        ("initialOffset", json!("18 ms")), ("finalOffset", json!("34 ms"))];
+        for (name, value) in expected {
+            assert_eq!(clocks[0][name], value, "{name}");
+        }
+        let series: Vec<_> = result.items("evMeasurementResults").map(|series| json!([
+            series["measuringPoint"], series["status"], series["sampleCount"], series["chainValid"], series["monotonicValid"],
+        ])).collect();
+        assert_eq!(series, ["bms", "auxiliary"].map(|point| json!([point, "valid", 20, true, true])), "{file}");
+
+        let confirmations: Vec<_> = result.items("evConfirmationResults").collect();
+        assert_eq!(confirmations.len(), 20);
+        assert!(confirmations.iter().all(|c| c["status"] == "valid" && c["stationReadingMatched"] == true && c["chainValid"] == true));
+        let refusals: Vec<_> = confirmations.iter().filter(|c| c["decision"] == "rejected").collect();
+        assert_eq!(refusals.len(), rejected);
+        assert!(refusals.iter().all(|c| c["errorCode"] == "METERING_DEVIATION_EXCEEDED"));
+
+        // Nobody signed the losses, so that the difference stays unexplained.
+        let charge = &result["reconciliationResult"]["charge"];
+        assert_eq!((&charge["verdict"], &charge["difference"], charge.get("residual")), (&json!("unknown"), &json!(difference), None), "{file}");
+
+        // Neither a large uncertainty nor a suitable loss can hide it.
+        let mut excused = record.clone();
+        for reading in excused["chargingSessions"][0]["measurements"][0]["values"].as_array_mut().unwrap() {
+            reading["measurementUncertainty"] = "10000 kWh".into();
+        }
+        change(&mut excused, "/evReconciliation/directions/charge/estimatedCableLoss", json!("(5.200 ±0.001) kWh, k=2"));
+        let charge = &verify(&excused, &keys).0["reconciliationResult"]["charge"];
+        assert_eq!((&charge["verdict"], &charge["difference"], charge.get("residual")), (&json!("unknown"), &json!(difference), None), "{file}");
+    }
 }

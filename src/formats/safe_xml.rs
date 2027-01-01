@@ -235,4 +235,31 @@ mod tests {
             assert_eq!(failure(&format!("<values>{values}</values>")).1, message);
         }
     }
+
+    #[test]
+    fn the_connector_of_a_session() {
+        use crate::formats::testing::{record, session, session_status};
+        for (xml, connector, warning) in [
+            (include_str!("../../tests/fixtures/SAFE/withChargyExtensions/SAFE-Testdata-02.xml"), "Type-2", None),
+            (include_str!("../../tests/fixtures/SAFE/withChargyExtensions/SAFE-Testdata-02_multipleEVSEs_shouldFail.xml"), "Type-1",
+             Some("Only one EVSE element is allowed within the given SAFE XML chargingStation element!")),
+            (include_str!("../../tests/fixtures/SAFE/withChargyExtensions/SAFE-Testdata-02_multipleConnectors_shouldFail.xml"), "Type-2",
+             Some("Only one connector element is allowed within the given SAFE XML EVSE element!")),
+        ] {
+            // More than is allowed warns, but the signature stays valid.
+            let record = record(xml);
+            assert_eq!(session_status(&record), "ValidSignature");
+            let warnings = record.json.items("warnings").cloned().collect::<Vec<_>>();
+            assert_eq!(warnings, warning.map(|text| json!({ "level": "low", "message": { "en": text } })).into_iter().collect::<Vec<_>>());
+            let expected = json!({ "@id": "1", "type": connector });
+            let station = &record.json["chargingStations"][0];
+            assert_eq!((&station["@id"], &station["EVSEs"][0]["@id"]), (&json!("DE*GEF*STATION*CI*TESTS*1*A"), &json!("DE*GEF*EVSE*CI*TESTS*1*A*1")));
+            assert_eq!(station["EVSEs"][0]["connectors"], json!([expected]));
+            let session = session(&record);
+            assert_eq!((&session["chargingStationId"], &session["EVSEId"], &session["ConnectorId"]),
+                       (&station["@id"], &station["EVSEs"][0]["@id"], &json!("1")));
+        }
+        let firmware = "<values><chargingStation id='S'><firmware><version>1.2.3</version><checksum>deadbeef</checksum></firmware></chargingStation></values>";
+        assert_eq!(container_of(firmware)["chargingStations"][0]["firmware"], json!({ "version": "1.2.3", "checksum": "deadbeef" }));
+    }
 }

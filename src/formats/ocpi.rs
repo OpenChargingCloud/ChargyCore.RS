@@ -330,4 +330,120 @@ mod tests {
         assert_eq!(status(str::to_string), "ValidSignature");
         assert_eq!(status(|line| line.replacen("2ZBC", "2ZBD", 1)), "InvalidSignature");
     }
+
+    const SESSION: &str = include_str!("../../tests/fixtures/meter-keys/completed-session-with-evse-proof.chargy");
+    const BSM: &str = include_str!("../../tests/fixtures/chargeIT/bsm/bsm-ws36a-good.json");
+
+    /// The documents of a session, each in an entry of its own.
+    fn entries(documents: &[&str]) -> Value {
+        let key = crate::json::parse(SESSION).unwrap()["publicKey"].clone();
+        let values: Value = documents.iter().map(|document| json!({ "signed_data": document })).collect();
+        json!({ "encoding_method": "OCMF", "public_key": key, "signed_values": values })
+    }
+
+    /// A container with readings in another format.
+    fn envelope(values: Value) -> Value {
+        let place = crate::json::parse(BSM).unwrap()["placeInfo"].clone();
+        json!({
+            "@context": "https://open.charging.cloud/contexts/ocpi-2.1", "@id": "test", "chargingStationInfo": {},
+            "chargePointInfo": { "evseId": place["evseId"], "placeInfo": place }, "signedMeterValues": values,
+        })
+    }
+
+    fn verified(document: &Value) -> Value {
+        match crate::Chargy::new(["en"]).verify(&[crate::InputFile::new("ocpi.json", document.to_string())]) {
+            crate::Outcome::Record(record) => record.json,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn every_entry_is_verified() {
+        let container = crate::json::parse(SESSION).unwrap();
+        let (begin, end) = (container["ocmfBegin"].as_str().unwrap(), container["ocmfEnd"].as_str().unwrap());
+        for (end, status) in [(end.to_string(), "ValidSignature"), (end.replace("1011,", "1012,"), "InvalidSignature")] {
+            let session = verified(&entries(&[begin, &end]))["chargingSessions"][0].clone();
+            let values = session["measurements"][0]["values"].as_array().unwrap().iter().map(|value| &value["result"]["status"]);
+            assert_eq!(values.collect::<Vec<_>>(), ["ValidSignature", status]);
+            assert_eq!(session["verificationResult"]["status"], status);
+        }
+    }
+
+    #[test]
+    fn malformed_and_mixed_containers() {
+        let container = crate::json::parse(SESSION).unwrap();
+        let (begin, end) = (container["ocmfBegin"].as_str().unwrap(), container["ocmfEnd"].as_str().unwrap());
+        let with = |mut document: Value, member: &str, value: Value| {
+            document[member] = value;
+            document
+        };
+        let alfen = || envelope(json!([{ "format": "ALFEN", "payload": "AP;" }, { "format": "ALFEN", "payload": "AP;" }]));
+        for document in [
+            json!({}), json!({ "@context": "unknown" }), json!({ "@context": "https://open.charging.cloud/contexts/ocpi-2.1" }),
+            entries(&[]), entries(&[""]), entries(&[begin, "garbage"]), entries(&[&format!("{begin} tail")]),
+            entries(&[begin, &end.replace("METER-001", "METER-002")]),
+            // A separator within a field must not hide another meter.
+            entries(&[&begin.replace("Demo meter", "Demo|meter"),
+                      &end.replace("Demo meter", "Demo").replace("CHARGY-POI-METER-001", "meter|CHARGY-POI-METER-001")]),
+            with(entries(&[begin]), "public_key", " ".into()), with(entries(&[begin]), "signed_values", json!([null])),
+            with(entries(&[begin]), "encoding_method", "other".into()),
+            envelope(json!([null, null])), envelope(json!([{ "format": "ALFEN" }, { "format": "OTHER" }])),
+            envelope(json!([{ "format": "ALFEN-unknown" }, { "format": "ALFEN-unknown" }])),
+            with(alfen(), "chargingCostsInfo", json!({ "total": 0, "currency": "EUR", "energy": "bad" })),
+            with(alfen(), "meterInfo", "bad".into()), with(alfen(), "chargingStationInfo", json!({ "type": 5 })),
+        ] {
+            assert_eq!(failed(&document).status, SessionVerificationResult::InvalidSessionFormat, "{document}");
+        }
+    }
+
+    #[test]
+    fn meter_values_of_bsm_without_an_operator() {
+        let values = crate::json::parse(BSM).unwrap()["signedMeterValues"].clone();
+        let mut document = envelope(values);
+        let item = json!({ "cost": 0, "unit": "Wh" });
+        document["meterInfo"] = json!({});
+        document["connectorInfo"] = json!({});
+        document["chargingCostsInfo"] = json!({
+            "total": 0, "currency": "EUR", "reservation": item, "energy": item, "time": item, "idle": item, "flat": item,
+        });
+        let record = verified(&document);
+        assert_eq!(record["chargingSessions"][0]["verificationResult"]["status"], "ValidSignature");
+        // Nobody is named as the operator.
+        let operator = &record["chargingStationOperators"][0];
+        assert_eq!(operator["@id"], "");
+        assert!(operator.get("contact").is_none(), "{operator}");
+        document["chargingCostsInfo"] = json!({ "total": 1, "currency": "EUR" });
+        assert_eq!(verified(&document)["chargingSessions"][0]["verificationResult"]["status"], "ValidSignature");
+    }
+
+    #[test]
+    fn a_container_without_a_single_valid_field() {
+        let bad = |names: &str| names.split(' ').map(|name| (name.to_string(), json!(false))).collect::<crate::json::Map<String, Value>>();
+        let cost = json!({ "cost": false, "unit": 5 });
+        let mut document = envelope(json!([{ "format": "other" }, { "format": "other" }]));
+        for (name, value) in [
+            ("@id", json!(42)),
+            ("chargePointInfo", json!({ "evseId": 5, "placeInfo": {
+                "geoLocation": { "lat": null, "lon": null }, "address": bad("street zipCode town country"),
+            } })),
+            ("chargingStationInfo", bad("manufacturer type serialNumber controllerSoftwareVersion compliance complianceURL conformity conformityURL \
+                conformityCertificateId calibration calibrationURL calibrationCertificateId").into()),
+            ("meterInfo", bad("meterId manufacturer manufacturerURL model modelURL hardwareVersion firmwareVersion publicKey publicKeyFormat \
+                publicKeyEncoding signatureFormat signatureEncoding").into()),
+            ("connectorInfo", json!({ "type": 1, "losses": 2 })),
+            ("chargingCostsInfo", json!({
+                "total": null, "currency": null, "reservation": cost, "energy": cost, "time": cost, "idle": cost, "flat": cost,
+            })),
+        ] {
+            document[name] = value;
+        }
+        // One error per field. Only the flat price has no unit.
+        let result = failed(&document);
+        assert_eq!(result.errors.len(), 1 + 7 + 12 + 12 + 2 + 2 + 9);
+        assert!((0.0..1.0).contains(&result.certainty), "{}", result.certainty);
+        for info in [json!({}), json!({ "placeInfo": {} })] {
+            document["chargePointInfo"] = info;
+            assert!((0.0..1.0).contains(&failed(&document).certainty));
+        }
+    }
 }

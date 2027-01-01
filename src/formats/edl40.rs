@@ -668,4 +668,42 @@ mod tests {
         assert_eq!(emoc_status(1 << 16 | 1 << 11 | 1 << 9 | 1 << 8), 0b1111_0000);
         assert_eq!(emoc_status(0xff), 0);
     }
+
+    #[test]
+    fn a_rule_in_another_unit_than_the_readings() {
+        use crate::{Chargy, InputFile, Outcome, ValidationRules};
+        // The readings are in kWh already, 22.3294 kWh in all.
+        for (limit, unit, expected) in [
+            ("22", "kWh", "InplausibleMeasurement"), ("23", "kWh", "ValidSignature"),
+            ("22329.3", "Wh", "InplausibleMeasurement"), ("22329.4", "Wh", "ValidSignature"),
+        ] {
+            let rules = json!({ "chargingSession": { "totalEnergy": { "rule": [">", limit, unit], "level": "low" } } });
+            let chargy = Chargy::new(["en"]).with_validation_rules(ValidationRules::new(rules));
+            let Outcome::Record(record) = chargy.verify(&[InputFile::new("isa.xml", ISA)]) else { panic!("no record") };
+            assert_eq!(session_status(&record), expected, "{limit} {unit}");
+            assert_eq!(statuses(&record), [ValidSignature, ValidSignature]);
+        }
+    }
+
+    #[test]
+    fn a_stored_verdict_is_not_trusted() {
+        let original = record(ISA).json;
+        let changed = |name: &str, change: &dyn Fn(&str) -> Value| {
+            let mut json = original.clone();
+            for index in 0..2 {
+                let document = &mut json["chargingSessions"][0]["measurements"][0]["values"][index]["edl40Document"];
+                let value = change(document[name].as_str().unwrap());
+                document[name] = value;
+                document["validationStatus"] = "ValidSignature".into();
+            }
+            record(&json.to_string())
+        };
+        assert_eq!(session_status(&changed("raw", &|raw| raw.into())), "ValidSignature");
+        // Another key of the right length, and no original at all.
+        let other_key = changed("publicKey", &|key| format!("{}{}", &key[..key.len() - 2], if key.ends_with("00") { "01" } else { "00" }).into());
+        for record in [other_key, changed("raw", &|_| Value::Null)] {
+            assert_ne!(session_status(&record), "ValidSignature");
+            assert!(!statuses(&record).contains(&ValidSignature));
+        }
+    }
 }

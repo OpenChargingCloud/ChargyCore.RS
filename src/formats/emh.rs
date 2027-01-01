@@ -165,3 +165,93 @@ pub(crate) fn details(d: &Details<'_>, context: ReadingContext<'_>) -> Result<Va
         "signatureCheck": d.status_badge(super::reading_status(reading)),
     }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::testing::{record, session, session_status, statuses};
+    use super::*;
+    use crate::Chargy;
+    use VerificationResult::{InvalidMeasurement, InvalidSignature, ValidSignature};
+
+    const DOCUMENT: &str = include_str!("../../tests/fixtures/chargeIT/chargeIT-Testdata-02.chargy");
+    const METER: &str = "/chargingStationOperators/0/chargingStations/0/EVSEs/0/energyMeters/0";
+
+    fn changed(change: impl FnOnce(&mut Value)) -> crate::Record {
+        let mut json = record(DOCUMENT).json;
+        change(&mut json);
+        record(&json.to_string())
+    }
+
+    fn series(json: &mut Value) -> &mut Value {
+        &mut json["chargingSessions"][0]["measurements"][0]
+    }
+
+    #[test]
+    fn meters_and_keys() {
+        let badge = |change: &dyn Fn(&mut Value)| {
+            let record = changed(|json| change(json.pointer_mut(METER).unwrap()));
+            assert_eq!(session_status(&record) == "ValidSignature", statuses(&record)[0] == ValidSignature);
+            let details = Chargy::new(["en"]).reading_details(&record, 0, 0, 0).unwrap();
+            (statuses(&record)[0], details["signatureCheck"].clone())
+        };
+        let invalid = |text: &str| json!({ "valid": false, "text": text });
+        assert_eq!(badge(&|_| ()), (ValidSignature, json!({ "valid": true, "text": "Gültige Signatur" })));
+        assert_eq!(badge(&|meter| meter["@id"] = "other".into()), (VerificationResult::EnergyMeterNotFound, invalid("Ungültiger Energiezähler")));
+        assert_eq!(badge(&|meter| meter["publicKeys"] = json!([])), (VerificationResult::PublicKeyNotFound, invalid("Ungültiger Public Key")));
+        assert_eq!(badge(&|meter| meter["publicKeys"][0]["value"] = format!("04{}", "01".repeat(48)).into()),
+            (VerificationResult::InvalidPublicKey, invalid("Ungültiger Public Key")));
+    }
+
+    #[test]
+    fn a_wrong_signature_in_all_languages() {
+        let record = changed(|json| series(json)["values"][0]["value"] = "1".into());
+        assert_eq!((session_status(&record), statuses(&record)), ("InvalidSignature", vec![InvalidSignature, ValidSignature]));
+        let error = &session(&record)["measurements"][0]["values"][0]["result"]["errors"][0];
+        assert_eq!(error["message"], json!({
+            "en": "The signature does not match the signed data!", "de": "Die Signatur passt nicht zu den signierten Daten!",
+        }));
+        assert!(error.get("details").is_none());
+    }
+
+    #[test]
+    fn values_that_do_not_fit_are_not_cut() {
+        for value in ["-1", "18446744073709551616", "1.5"] {
+            let record = changed(|json| series(json)["values"][1]["value"] = value.into());
+            assert_eq!(statuses(&record), [ValidSignature, InvalidMeasurement], "{value}");
+        }
+        // The largest value of the field is read, only its signature is wrong.
+        let record = changed(|json| series(json)["values"][1]["value"] = "18446744073709551615".into());
+        assert_eq!(statuses(&record), [ValidSignature, InvalidSignature]);
+    }
+
+    #[test]
+    fn the_unit_of_the_meter_and_of_the_series() {
+        for (member, value) in [("scale", 0), ("unitEncoded", 31)] {
+            let record = changed(|json| series(json)[member] = value.into());
+            assert_eq!((session_status(&record), statuses(&record)), ("InvalidSignature", vec![InvalidMeasurement; 2]), "{member}");
+        }
+        let record = changed(|json| series(json)["values"][0]["emhUnit"]["scale"] = 0.into());
+        assert_eq!(statuses(&record), [InvalidMeasurement, ValidSignature]);
+        let result = &session(&record)["measurements"][0]["values"][0]["result"];
+        assert_eq!(result["errors"][0]["code"], "Verification_UnitDescriptorMismatch");
+        // Older records do not repeat the unit.
+        let record = changed(|json| for reading in series(json)["values"].as_array_mut().unwrap() {
+            reading.as_object_mut().unwrap().remove("emhUnit").unwrap();
+        });
+        assert_eq!((session_status(&record), statuses(&record)), ("ValidSignature", vec![ValidSignature; 2]));
+    }
+
+    #[test]
+    fn bits_of_the_status() {
+        let all = ["Fehler erkannt", "Synchrone Messwertübermittlung", "System-Uhr ist synchron", "Rücklaufsperre aktiv",
+                   "Energierichtung -A", "Magnetfeld erkannt"];
+        assert_eq!(decode_status("ff"), all);
+        assert_eq!(decode_status("1A"), all[1..4]);
+        assert_eq!(decode_status("40"), ["System-Uhr ist nicht synchron", "Magnetfeld erkannt"]);
+        assert_eq!(decode_status("00"), ["System-Uhr ist nicht synchron"]);
+        let record = changed(|json| series(json)["values"][0]["infoStatus"] = "ff".into());
+        assert_eq!(statuses(&record)[0], InvalidSignature);
+        let details = Chargy::new(["en"]).reading_details(&record, 0, 0, 0).unwrap();
+        assert_eq!(details["plainText"]["rows"][2]["statusItems"], json!(all));
+    }
+}

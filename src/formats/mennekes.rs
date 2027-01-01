@@ -472,4 +472,42 @@ mod tests {
         assert_eq!(little_endian::<8>(1e300).unwrap(), [0; 8]);
         assert!(little_endian::<8>(0.5).is_err() && little_endian::<8>(f64::NAN).is_err());
     }
+
+    #[test]
+    fn fields_of_the_second_document() {
+        let record = verify(SECOND);
+        let reading = &record.json["chargingSessions"][0]["measurements"][0]["values"][1];
+        assert_eq!(record.json["chargingSessions"][0]["measurements"][0]["scale"], -1);
+        for (member, value) in [
+            ("timestamp", json!("2018-09-04T12:26:45+02:00")), ("eventCounter", json!(8)), ("meterStatusNumber", json!(65800)),
+            ("value", json!("520535")), ("paginationId", json!(26)), ("secondsIndex", json!(74921)),
+        ] {
+            assert_eq!(crate::json::text_of(reading.get(member)), crate::json::text_of(Some(&value)), "{member}: {reading}");
+        }
+    }
+
+    #[test]
+    fn meters_and_keys() {
+        let original = verify(FIRST).json;
+        let statuses = |change: fn(&mut Value)| {
+            let mut record = original.clone();
+            change(record.pointer_mut("/chargingPools/0/chargingStations/0/EVSEs/0/energyMeters/0").unwrap());
+            let record = verify(&record.to_string());
+            let session = &record.json["chargingSessions"][0];
+            let valid = Chargy::new(["en"]).reading_details(&record, 0, 0, 0).unwrap()["signatureCheck"]["valid"].clone();
+            assert_eq!(valid, session["verificationResult"]["status"] == "ValidSignature");
+            session["measurements"][0]["values"][0]["result"]["status"].as_str().unwrap().to_string()
+        };
+        assert_eq!(statuses(|_| ()), "ValidSignature");
+        assert_eq!(statuses(|meter| meter["publicKeys"][0]["value"] = "aabb".into()), "InvalidPublicKey");
+        assert_eq!(statuses(|meter| meter["publicKeys"] = json!([])), "PublicKeyNotFound");
+        assert_eq!(statuses(|meter| meter["@id"] = "other".into()), "EnergyMeterNotFound");
+    }
+
+    #[test]
+    fn other_documents() {
+        for text in ["<Billing/>", "<NotMennekes/>", "<Billing><Other/></Billing>"] {
+            assert!(!matches!(Chargy::new(["en"]).verify(&[InputFile::new("mennekes.xml", text)]), Outcome::Record(_)), "{text}");
+        }
+    }
 }

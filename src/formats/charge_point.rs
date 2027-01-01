@@ -460,4 +460,80 @@ mod tests {
             "@id": "-", "begin": "1970-01-01T00:00:10Z", "end": "1970-01-01T00:00:20Z", "overstay": true,
         }]));
     }
+
+    fn dimensions(files: &[InputFile]) -> Value {
+        match Chargy::new(["en"]).verify(files) {
+            Outcome::Record(record) => record.json["chargingSessions"][0]["verificationResult"]["dimensions"].clone(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn one_signature_for_the_whole_session() {
+        let forged = RECORD.replace("303c021c2340aa91", "303c021c2340aa92");
+        assert_ne!(forged, RECORD);
+        for (file, signature, public_key) in [
+            (InputFile::new("a.chargy", RECORD), "valid", "used"), (InputFile::new("payload.tar.bz2", ARCHIVE), "not-evaluated", "missing"),
+            (InputFile::new("a.chargy", forged), "invalid", "used"),
+        ] {
+            let found = dimensions(&[file]);
+            assert_eq!((&found["signatureScope"], &found["signature"]), (&json!("session"), &json!(signature)));
+            // No reading is said to have a signature of its own.
+            assert_eq!((&found["readings"]["valid"], &found["readings"]["invalid"]), (&json!(0), &json!(0)), "{signature}");
+            if signature != "invalid" {
+                assert_eq!((&found["publicKey"], &found["readings"]["notEvaluated"]), (&json!(public_key), &json!(2)));
+                assert_eq!(found["keyTrust"], "not-evaluated");
+            }
+        }
+    }
+
+    #[test]
+    fn curves_of_the_station() {
+        let text = signed_text(&json(RECORD).unwrap()["chargingSessions"][0]).unwrap();
+        for (name, curve, hash, seed) in [
+            ("secp256r1", CoseCurve::P256, sha256(text.as_bytes()), &[7; 32][..]),
+            ("secp384r1", CoseCurve::P384, sha384(text.as_bytes()), &[7; 48]),
+            ("secp521r1", CoseCurve::P521, sha512(text.as_bytes()), &[1; 66]),
+        ] {
+            let signature = cose::ecdsa_sign(curve, &hash, seed).unwrap();
+            let mut record = json(RECORD).unwrap();
+            record["publicKeys"][0]["algorithm"] = name.into();
+            record["publicKeys"][0]["value"] = to_hex(&cose::ec2_public_key_for(curve, seed).unwrap()).into();
+            let (r, s) = signature.split_at(signature.len() / 2);
+            record["chargingSessions"][0]["signature"] = json!({ "r": to_hex(r), "s": to_hex(s) });
+            assert_eq!(record_status(&record), SessionVerificationResult::ValidSignature, "{name}");
+            let session = &mut record["chargingSessions"][0];
+            session["original"] = to_base64(text.replacen("86.6", "87.6", 1).as_bytes()).into();
+            assert_eq!(record_status(&record), SessionVerificationResult::InvalidSignature, "{name}");
+            record["publicKeys"] = json!([]);
+            assert_eq!(record_status(&record), SessionVerificationResult::PublicKeyNotFound, "{name}");
+        }
+    }
+
+    #[test]
+    fn energy_and_parking_of_different_length() {
+        let mut document = json!({
+            "company_name": "ChargePoint EU QA EUR", "display_unit": 3600, "minMaxAdj": [], "subtotal": 0.07, "totalAmount": 0.08,
+            "energy": [
+                { "seq_num": 2, "start_time_utc": 1543838000, "end_time_utc": 1543838329, "type": "ENERGY", "units": 0.05 },
+                { "seq_num": 1, "start_time_utc": 1543837908, "end_time_utc": 1543838000, "type": "ENERGY", "units": 0.009 },
+                { "duration": 421, "seq_num": "SUBTOTAL", "type": "ENERGY", "units": 0.059 },
+            ],
+            "parking": [{ "seq_num": 1, "start_time_utc": 1543837900, "end_time_utc": 1543838400, "overstay": 0, "type": "PARKING" }],
+            "additional_info": {
+                "outlet": 2, "session_id": 2, "station_mac": "0024:b100:0002:e300", "driver_info": "urn:nema:5evse", "meter_serial": "240008S",
+                "currency_code": "EUR", "meter_startreading": 3078, "meter_endreading": 3137, "energy_units": "Wh",
+            },
+        });
+        let Parsed::Record(record) = parse(&I18n::new(["en"]), &document) else { panic!() };
+        let series = &record.json["chargingSessions"][0]["measurements"][0];
+        assert_eq!(series["energyMeterId"], "240008S");
+        // The readings belong to the energy, not to the longer time of parking.
+        let readings: Vec<_> = series.items("values").map(|reading| (reading["timestamp"].as_str().unwrap(), reading["value"].as_str().unwrap())).collect();
+        assert_eq!(readings, [("2018-12-03T11:51:48Z", "3078"), ("2018-12-03T11:58:49Z", "3137")]);
+        document["additional_info"] = "bad".into();
+        for document in [document, json!({}), Value::Null] {
+            assert!(matches!(parse(&I18n::new(["en"]), &document), Parsed::Failed(_)));
+        }
+    }
 }

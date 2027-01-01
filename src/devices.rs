@@ -167,4 +167,31 @@ mod tests {
         assert!(devices.meter("N").is_none());
         assert_eq!(record["chargingStations"][0]["EVSEs"][0]["chargingStationId"], "S");
     }
+
+    #[test]
+    fn devices_of_every_owner() {
+        let meter = |id: &str| json!([{ "@id": id, "publicKeys": [{ "value": id }] }]);
+        let mut record = json!({
+            "chargingStationOperators": [{ "@id": "O",
+                "chargingPools": [{ "@id": "P1", "chargingStations": [{ "@id": "S1", "EVSEs": [{ "@id": "E1", "energyMeters": meter("M1") }] }] }],
+                "chargingStations": [{ "@id": "S2", "EVSEs": [{ "@id": "E2", "energyMeters": meter("M2") }] }],
+                "EVSEs": [{ "@id": "E3", "energyMeters": meter("M3") }],
+            }],
+            "chargingPools": [{ "@id": "P2", "chargingStations": [{ "@id": "S4", "EVSEs": [{ "@id": "E4", "energyMeters": meter("M4") }] }] }],
+            "chargingStations": [{ "@id": "S5", "EVSEs": [{ "@id": "E5" }], "energyMeters": meter("M5") }],
+        });
+        let devices = Devices::index(&mut record);
+        assert_eq!(devices.meter_ids().into_iter().collect::<Vec<_>>(), ["M1", "M2", "M3", "M4", "M5"]);
+        for (meter, evse, station) in [
+            ("M1", Some("E1"), Some("S1")), ("M2", Some("E2"), Some("S2")), ("M3", Some("E3"), None), ("M4", Some("E4"), Some("S4")),
+            ("M5", None, Some("S5")),
+        ] {
+            let found = devices.meter(meter).unwrap();
+            assert_eq!((found.str_at("EVSEId"), found.str_at("chargingStationId")), (evse, station), "{meter}");
+        }
+        assert!(["P1", "P2"].iter().all(|id| devices.charging_pool(id).is_some()));
+        assert!(["S1", "S2", "S4", "S5"].iter().all(|id| devices.charging_station(id).is_some()));
+        assert!(["E1", "E2", "E3", "E4", "E5"].iter().all(|id| devices.evse(id).is_some_and(|evse| evse.str_at("@id") == Some(id))));
+        assert!(devices.evse("S1").is_none() && devices.charging_station("E1").is_none() && devices.charging_pool("O").is_none());
+    }
 }

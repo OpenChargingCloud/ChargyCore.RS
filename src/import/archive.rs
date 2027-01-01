@@ -307,31 +307,8 @@ fn open(output: &mut Vec<InputFile>, parent: &InputFile, mut entries: Vec<Entry>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
-
-    fn tar(files: &[(&str, &[u8])]) -> Vec<u8> {
-        let mut out = Vec::new();
-        for (name, data) in files {
-            let mut header = [0u8; 512];
-            header[..name.len()].copy_from_slice(name.as_bytes());
-            header[124..135].copy_from_slice(format!("{:011o}", data.len()).as_bytes());
-            header[148..156].fill(b' ');
-            header[156] = b'0';
-            let sum: u64 = header.iter().map(|b| u64::from(*b)).sum();
-            header[148..155].copy_from_slice(format!("{sum:06o}\0").as_bytes());
-            out.extend(header);
-            out.extend(*data);
-            out.resize(out.len().div_ceil(512) * 512, 0);
-        }
-        out.resize(out.len() + 1024, 0);
-        out
-    }
-
-    fn gzip(data: &[u8]) -> Vec<u8> {
-        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-        encoder.write_all(data).unwrap();
-        encoder.finish().unwrap()
-    }
+    use crate::bytes::from_base64;
+    use crate::testing::{fixture, gzip, tar, zip, ZipFile};
 
     fn names(files: &[InputFile]) -> Vec<&str> {
         files.iter().map(|file| file.name.as_str()).collect()
@@ -361,5 +338,162 @@ mod tests {
         let deep = (0..8).fold(b"x".to_vec(), |data, _| gzip(&data));
         let files = unpack_archives(vec![InputFile::new("a", deep)], &mut Scopes::new());
         assert!(files[0].exception.as_ref().unwrap().contains("nesting"));
+    }
+
+    fn unpack_one(name: &str, data: Vec<u8>) -> Vec<InputFile> {
+        unpack_archives(vec![InputFile::new(name, data)], &mut Scopes::new())
+    }
+
+    fn refused(files: &[InputFile], reason: &str) -> bool {
+        matches!(files, [file] if file.exception.as_ref().is_some_and(|exception| exception.contains(reason)))
+    }
+
+    #[test]
+    fn zip_archives() {
+        let text = "a long text ".repeat(100);
+        let archive = zip(&[
+            ZipFile::new("folder/", b""), ZipFile::new("folder/stored.txt", b"stored"),
+            ZipFile { compression: 8, ..ZipFile::new("deflated.txt", text.as_bytes()) },
+            ZipFile { compression: 99, ..ZipFile::new("encrypted.txt", b"secret") },
+            // Only the last part counts, so that nothing looks like a path.
+            ZipFile::new("../../etc/evil.txt", b"nope"),
+        ]);
+        let files = unpack_one("a.zip", archive);
+        assert_eq!(names(&files), ["stored.txt", "deflated.txt", "evil.txt"]);
+        assert_eq!((files[0].data.as_slice(), files[1].data.as_slice()), (&b"stored"[..], text.as_bytes()));
+        assert!(files.iter().all(|file| file.scope == 1));
+
+        let files = unpack_one("chargeIT-Testdata-02.zip", fixture("chargeIT/chargeIT-Testdata-02.zip"));
+        assert_eq!((names(&files), &files[0].data), (vec!["chargeIT-Testdata-02"], &fixture("chargeIT/chargeIT-Testdata-02.chargy")));
+    }
+
+    #[test]
+    fn zip_archives_may_not_lie_about_sizes() {
+        let too_long = vec![b' '; MAX_DECOMPRESSED_BYTES + 1];
+        let bomb = || ZipFile { compression: 8, ..ZipFile::new("bomb.xml", &too_long) };
+        for claimed in [0, 1, too_long.len() as u32] {
+            let files = unpack_one("a.zip", zip(&[ZipFile { claimed_size: Some(claimed), ..bomb() }]));
+            assert!(refused(&files, "size exceeded"), "{claimed}");
+        }
+        // What is claimed counts even if it is not there.
+        let small = ZipFile::new("a.xml", b"<a/>");
+        assert!(refused(&unpack_one("a.zip", zip(&[ZipFile { claimed_size: Some(u32::MAX), ..small }])), "size exceeded"));
+        // All entries together.
+        let third = vec![b' '; MAX_DECOMPRESSED_BYTES / 3 + 1];
+        for claimed_size in [Some(0), None] {
+            let third = || ZipFile { compression: 8, claimed_size, ..ZipFile::new("third.xml", &third) };
+            assert!(refused(&unpack_one("a.zip", zip(&[third(), third(), third()])), "size exceeded"));
+            assert_eq!(unpack_one("a.zip", zip(&[third(), third()])).len(), 2);
+        }
+        let archive = |files: &[(&str, &[u8])]| unpack_one("a.tar", tar(files));
+        assert!(refused(&archive(&[("a.xml", &third[..]); 3]), "size exceeded"));
+        assert_eq!(archive(&[("a.xml", &third[..]); 2]).len(), 2);
+        // More compressed bytes than the archive has.
+        for stored_size in [MAX_DECOMPRESSED_BYTES as u32 + 1_024, u32::MAX] {
+            let lie = ZipFile { stored_size: Some(stored_size), claimed_size: Some(0), ..ZipFile::new("../../evil.xml", &[0; 16]) };
+            assert!(unpack_one("lie.zip", zip(&[lie])).is_empty());
+        }
+    }
+
+    #[test]
+    fn broken_zip_archives_are_no_panic() {
+        let archive = zip(&[ZipFile { compression: 8, ..ZipFile::new("a.txt", b"some text some text") }, ZipFile::new("b.txt", b"b")]);
+        for length in 0..archive.len() {
+            unpack_one("a.zip", archive[..length].to_vec());
+        }
+        for index in 0..archive.len() {
+            for value in [0, 1, 0x7f, 0xff] {
+                let mut changed = archive.clone();
+                changed[index] = value;
+                unpack_one("a.zip", changed);
+            }
+        }
+    }
+
+    #[test]
+    fn the_number_of_files_is_limited() {
+        let many = |count: usize| vec![("a.txt", &b"a"[..]); count];
+        let zipped = |count| zip(&many(count).into_iter().map(|(name, data)| ZipFile::new(name, data)).collect::<Vec<_>>());
+        for archive in [tar(&many(MAX_ARCHIVE_ENTRIES)), zipped(MAX_ARCHIVE_ENTRIES)] {
+            assert_eq!(unpack_one("a", archive).len(), MAX_ARCHIVE_ENTRIES);
+        }
+        for archive in [tar(&many(MAX_ARCHIVE_ENTRIES + 1)), zipped(MAX_ARCHIVE_ENTRIES + 1), gzip(&tar(&many(MAX_ARCHIVE_ENTRIES + 1)))] {
+            assert!(refused(&unpack_one("a", archive), "entry count"));
+        }
+        // An archive that only claims to have that many.
+        let mut claims = zip(&[ZipFile::new("a.txt", b"a")]);
+        let end = claims.len() - 22;
+        claims[end + 10..end + 12].copy_from_slice(&(MAX_ARCHIVE_ENTRIES as u16 + 1).to_le_bytes());
+        assert!(refused(&unpack_one("a", claims), "entry count"));
+        // Two archives share the limit.
+        let half = || InputFile::new("a", zipped(MAX_ARCHIVE_ENTRIES / 2 + 1));
+        let files = unpack_archives(vec![half(), half()], &mut Scopes::new());
+        assert_eq!(files.len(), MAX_ARCHIVE_ENTRIES / 2 + 2);
+        assert!(refused(&files[files.len() - 1..], "entry count"));
+    }
+
+    #[test]
+    fn the_budget_is_that_of_the_import() {
+        let part = || InputFile::new("a.txt.gz", gzip(&vec![b' '; MAX_DECOMPRESSED_BYTES / 2 + 1]));
+        let files = unpack_archives(vec![part(), part()], &mut Scopes::new());
+        assert!(files[0].exception.as_deref() == Some("Unknown file type!") && refused(&files[1..], "size exceeded"));
+        // The next import has its own.
+        assert!(!refused(&unpack_archives(vec![part()], &mut Scopes::new()), "size exceeded"));
+    }
+
+    /// 357 bytes that become 51 MiB.
+    #[test]
+    fn bzip2_bombs() {
+        let bomb = from_base64(
+            "QlpoMTFBWSZTWX6yQ8QADQTAAMAAAAggACCkCDSoKjEqCo5igrJMprL9ZIeIABoJgAGAAAAQQABBSBBpUFRiVBUcxQVkmU1l+skPEAA0EwADAAAA\
+             IIAAgpAg0qCoxKgqOYoKyTKay/WSHiAAaCYABgAAAEEAAQUgQaVBUYlQVHMUFZJlNZfrJDxAANBMAAwAAACCAAIKQINKgqMSoKjmKCskymsv1kh4\
+             gAGgmAAYAAABBAAEFIEGlQVGJUFRzFBWSZTWX6yQ8QADQTAAMAAAAggACCkCDSoKjEqCo5igrJMprL9ZIeIABoJgAGAAAAQQABBSBBpUFRiVBUcx\
+             QVkmU1l+skPEAA0EwADAAAAIIAAgpAg0qCoxKgqOYoKyTKay/WSHiAAaCYABgAAAEEAAQUgQaVBUYlQVHMUFZJlNZYYYPJAATCNAAwAAAAIAIIAA\
+             wzAUppoQUbCIKPF3JFOFCQRK+TDw");
+        assert!(bomb.len() < 512);
+        assert!(refused(&unpack_one("bomb.tar.bz2", bomb), "size exceeded"));
+        let files = unpack_one("sample.txt.bz2", from_base64(
+            "QlpoMTFBWSZTWWM8iigAAAMZgAACEAASZMwQIAAiAAyEDQNDH2LCHQgeyfF3JFOFCQYzyKKA"));
+        assert_eq!((names(&files), files[0].data.as_slice()), (vec!["sample.txt"], &b"hello-bzip2-test"[..]));
+    }
+
+    #[test]
+    fn nesting_up_to_the_limit() {
+        let nested = |depth| (0..depth).fold(b"text".to_vec(), |data, _| gzip(&data));
+        let files = unpack_one("a", nested(MAX_ARCHIVE_NESTING_DEPTH));
+        assert_eq!((files[0].data.as_slice(), files[0].exception.as_deref()), (&b"text"[..], Some("Unknown file type!")));
+        assert!(refused(&unpack_one("a", nested(MAX_ARCHIVE_NESTING_DEPTH + 1)), "nesting depth"));
+    }
+
+    #[test]
+    fn tar_archives_that_lie() {
+        let sized = |size: &str| {
+            let mut archive = tar(&[("../../etc/passwd", b"text")]);
+            archive[124..124 + size.len()].copy_from_slice(size.as_bytes());
+            archive[148..156].fill(b' ');
+            let sum: u64 = archive[..512].iter().map(|b| u64::from(*b)).sum();
+            archive[148..155].copy_from_slice(format!("{sum:06o}\0").as_bytes());
+            archive
+        };
+        assert_eq!(names(&unpack_one("a.tar", sized("00000000004"))), ["a"]);
+        for size in ["77777777777", "0000000000x", "-0000000001"] {
+            assert!(unpack_one("a.tar", sized(size)).is_empty(), "{size}");
+        }
+        // Without its checksum it is no archive at all.
+        let mut broken = tar(&[("a", b"text")]);
+        broken[0] ^= 1;
+        assert!(refused(&unpack_one("a.tar", broken), "Unknown file type"));
+    }
+
+    #[test]
+    fn evidence_packages_are_no_ordinary_archives() {
+        for (name, paths) in [
+            ("a.vep", ["record.chargy", "b"]), ("A.VEPL", ["record.chargy", "b"]),
+            ("a.zip", ["evidence.vep", "timestamps/0001.cose"]), ("a.zip", ["manifest.mcbor", "reports/verification.mcbor"]),
+        ] {
+            let files = unpack_one(name, zip(&paths.map(|path| ZipFile::new(path, b"{}"))));
+            assert!(refused(&files, "Open verification evidence packages"), "{name} {paths:?}");
+        }
+        assert_eq!(unpack_one("a.zip", zip(&["evidence.vep", "manifest.mcbor"].map(|path| ZipFile::new(path, b"{}")))).len(), 2);
     }
 }
