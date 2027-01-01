@@ -269,17 +269,19 @@ fn is_evidence_package(name: &str, entries: &[Entry]) -> bool {
 }
 
 /// ChargePoint signs the exact bytes of `secrrct` and packs the signature next
-/// to it. Together they are one document.
+/// to it. Together they are one document. A text that is not UTF-8 is refused,
+/// because reading it would replace some of its characters.
 fn charge_point_document(entries: &[Entry]) -> Result<Option<Vec<u8>>> {
     let find = |path: &str| entries.iter().rev().find(|entry| entry.path == path).map(|entry| &entry.data).filter(|data| !data.is_empty());
     let (Some(payload), Some(signature)) = (find("secrrct"), find("secrrct.sign")) else { return Ok(None) };
-    let text = String::from_utf8_lossy(payload);
-    let original = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    if original.is_empty() {
+    let text = std::str::from_utf8(payload).map_err(|e| Error::new(format!("Invalid chargepoint 'secrrct' file: {e}")))?;
+    // A byte order mark is signed as well, but it is no part of the JSON.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if text.is_empty() {
         return Ok(None);
     }
-    let Value::Object(mut record) = json::parse(original)? else { bail!("Invalid chargepoint 'secrrct' JSON file!") };
-    record.insert("original".into(), to_base64(original.as_bytes()).into());
+    let Value::Object(mut record) = json::parse(text)? else { bail!("Invalid chargepoint 'secrrct' JSON file!") };
+    record.insert("original".into(), to_base64(payload).into());
     record.insert("signature".into(), to_hex(signature).into());
     Ok(Some(json::stringify(&record.into()).into_bytes()))
 }
@@ -328,6 +330,13 @@ mod tests {
         let archive = tar(&[("secrrct", b"{\"a\": 1}"), ("secrrct.sign", &[1, 255])]);
         let files = unpack_archives(vec![InputFile::new("x.tar", archive)], &mut Scopes::new());
         assert_eq!(String::from_utf8_lossy(&files[0].data), r#"{"a":1,"original":"eyJhIjogMX0=","signature":"01ff"}"#);
+
+        // The original has the signed bytes, with a byte order mark as well.
+        let archive = |text: &[u8]| vec![InputFile::new("x.tar", tar(&[("secrrct", text), ("secrrct.sign", &[1])]))];
+        let files = unpack_archives(archive("\u{feff}{}".as_bytes()), &mut Scopes::new());
+        assert_eq!(String::from_utf8_lossy(&files[0].data), r#"{"original":"77u/e30=","signature":"01"}"#);
+        let files = unpack_archives(archive(b"{\"a\": \"K\xf6ln\"}"), &mut Scopes::new());
+        assert!(files.len() == 1 && files[0].exception.is_some());
     }
 
     #[test]

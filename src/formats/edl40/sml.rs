@@ -129,11 +129,16 @@ fn read(bytes: &[u8], depth: usize) -> Result<(Sml, &[u8])> {
     if first <= 1 {
         return Ok((Sml::Other, rest));
     }
-    let mut length = i32::from(first & 0x0f);
+    let mut length = usize::from(first & 0x0f);
     let (mut header, mut more) = (1, first & 0x80 != 0);
     while more {
         let (&next, after) = rest.split_first().ok_or_else(incomplete)?;
-        length = length << 4 | i32::from(next & 0x0f);
+        length = length << 4 | usize::from(next & 0x0f);
+        // Every item of a list and every byte of a value takes at least one
+        // byte, so no valid length exceeds the data.
+        if length > bytes.len() {
+            bail!("Invalid SML length");
+        }
         header += 1;
         more = next & 0x80 != 0;
         rest = after;
@@ -152,7 +157,7 @@ fn read(bytes: &[u8], depth: usize) -> Result<(Sml, &[u8])> {
         return Ok((Sml::List(items), rest));
     }
     // The length includes the bytes that state it.
-    let length = usize::try_from(i64::from(length) - header).map_err(|_| Error::new("Invalid SML length"))?;
+    let length = length.checked_sub(header).ok_or_else(|| Error::new("Invalid SML length"))?;
     let (data, rest) = rest.split_at_checked(length).ok_or_else(incomplete)?;
     let value = match kind {
         0 => Sml::Octets(data.to_vec()),
@@ -227,10 +232,15 @@ mod tests {
     #[test]
     fn malformed_values() {
         let huge = [0xf7, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x0f, 1];
-        for bytes in [&[][..], &[0x05, 1], &[0x80], &[0x80, 0x00], &[0x22, 1], &[0x7f, 1], &huge] {
+        // Lengths of more than 32 bits, whose lower ones would fit.
+        let long_list = [0xf1, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00, 0x52, 0x42];
+        let long_value = [0x81, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x0c, 0xaa, 0xbb];
+        for bytes in [&[][..], &[0x05, 1], &[0x80], &[0x80, 0x00], &[0x22, 1], &[0x7f, 1], &huge, &long_list, &long_value] {
             assert!(read(bytes, 3).is_err(), "{bytes:?}");
         }
         assert!(messages(&[0x71; 100_000]).is_err());
+        let nested = |depth| [vec![0x71; depth], vec![1]].concat();
+        assert!(messages(&nested(64)).is_ok() && messages(&nested(65)).is_err());
     }
 
     #[test]

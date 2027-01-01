@@ -15,16 +15,19 @@ use crate::json::Value;
 /// The parser calls itself for every level, so more of them could exhaust the stack.
 const MAX_DEPTH: usize = 100;
 
+/// The time to compare the names of attributes grows with the square of their number.
+const MAX_ATTRIBUTES: usize = 128;
+
 /// Entities are resolved within strict limits, external ones never.
 pub fn parse(text: &str) -> Result<Document<'_>> {
-    if is_too_deep(text) {
-        bail!("The XML elements are nested too deeply");
+    if exceeds_limits(text) {
+        bail!("The XML elements are nested too deeply or have too many attributes");
     }
     let options = roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };
     Document::parse_with_options(text, options).map_err(|e| Error::new(e.to_string()))
 }
 
-fn is_too_deep(text: &str) -> bool {
+fn exceeds_limits(text: &str) -> bool {
     // Entities can contain each other up to ten times.
     let (mut depth, mut within_entities, mut rest) = (0usize, 0, text);
     while let Some(at) = rest.find('<') {
@@ -37,12 +40,17 @@ fn is_too_deep(text: &str) -> bool {
         }
         let (is_declaration, is_end) = (rest.starts_with("<!"), rest.starts_with("</"));
         // A tag ends with the first bracket which is not quoted.
-        let (mut quote, mut end) = (None, rest.len());
+        let (mut quote, mut end, mut attributes) = (None, rest.len(), 0);
         for (index, char) in rest.char_indices().skip(1) {
             match (quote, char) {
                 (Some(open), _) if open == char => quote = None,
                 (Some(_), '<') => within_entities += 1,
-                (None, '"' | '\'') => quote = Some(char),
+                // The text of an entity can contain elements with attributes.
+                (Some(_), '=') if is_declaration => attributes += 1,
+                (None, '"' | '\'') => {
+                    quote = Some(char);
+                    attributes += usize::from(!is_declaration);
+                }
                 (None, '>') | (None, '[') if char == '>' || is_declaration => {
                     end = index;
                     break;
@@ -55,7 +63,7 @@ fn is_too_deep(text: &str) -> bool {
         } else if !is_declaration && !rest[..end].ends_with('/') {
             depth += 1;
         }
-        if depth > MAX_DEPTH || within_entities > MAX_DEPTH / 10 {
+        if depth > MAX_DEPTH || attributes > MAX_ATTRIBUTES || within_entities > MAX_DEPTH / 10 {
             return true;
         }
         rest = &rest[end..];
@@ -152,5 +160,21 @@ mod tests {
         assert!(parse(&flat).is_ok());
         let entity = format!("<!DOCTYPE a [<!ENTITY e \"{}{}\">]><a>&e;</a>", "<a>".repeat(5000), "</a>".repeat(5000));
         assert!(parse(&entity).is_err());
+        // An element which closes itself opens no further level.
+        let inner = |inner: &str| format!("{}{inner}{}", "<a>".repeat(100), "</a>".repeat(100));
+        assert!(parse(&inner("<b/>")).is_ok() && parse(&inner("<b></b>")).is_err());
+    }
+
+    #[test]
+    fn hostile_attributes() {
+        let element = |count: usize| format!("<a{}/>", (0..count).map(|i| format!(" b{i}='1'")).collect::<String>());
+        let within_entity = |count| format!("<!DOCTYPE a [<!ENTITY e \"{}\">]><a>&e;</a>", element(count));
+        for document in [&element as &dyn Fn(usize) -> String, &within_entity] {
+            assert!(parse(&document(128)).is_ok());
+            assert!(parse(&document(129)).is_err());
+            assert!(parse(&document(100_000)).is_err());
+        }
+        // The limit holds for each element, not for the document.
+        assert!(parse(&format!("<a>{}</a>", element(100).repeat(10))).is_ok());
     }
 }

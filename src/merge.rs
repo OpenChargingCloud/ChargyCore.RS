@@ -49,6 +49,16 @@ pub(crate) fn merge_into(merged: &mut Record, source: &Record, first: bool) {
         }
         _ => {}
     }
+    // The same holds for what an OCMF document states beside its sessions, such as
+    // its tariff text. It must not appear to belong to the other sessions.
+    let ocmf = from.get("ocmf").and_then(Value::as_object);
+    let mut common = if first { ocmf.cloned() } else { target.get("ocmf").and_then(Value::as_object).cloned() }.unwrap_or_default();
+    common.retain(|key, value| ocmf.and_then(|ocmf| ocmf.get(key)) == Some(value));
+    if common.is_empty() {
+        target.shift_remove("ocmf");
+    } else {
+        target.insert("ocmf".into(), common.into());
+    }
     for key in ["@id", "@context"] {
         if let (true, Some(value)) = (is_blank(target.get(key)), from.get(key)) {
             target.insert(key.into(), value.clone());
@@ -99,6 +109,24 @@ fn merge_time(target: &mut Object, from: &Object, key: &str, better: fn(i64, i64
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ocmf_details_all_records_agree_on() {
+        let record = |ocmf: Value| Record::new(json!({ "@id": "a", "@context": "c", "chargingSessions": [], "ocmf": ocmf })).unwrap();
+        let one = record(json!({ "formatVersion": "1.0", "meterSerial": "M", "tariffText": "one" }));
+        let two = record(json!({ "formatVersion": "1.0", "meterSerial": "M", "tariffText": "two" }));
+        let other = Record::new(json!({ "@id": "b", "@context": "c", "chargingSessions": [] })).unwrap();
+        let merged = |records: &[&Record]| merge_records(records.iter().copied()).json.get("ocmf").cloned();
+        assert_eq!(merged(&[&one]), one.json.get("ocmf").cloned());
+        assert_eq!(merged(&[&one, &one]), one.json.get("ocmf").cloned());
+        for records in [[&one, &two], [&two, &one]] {
+            assert_eq!(merged(&records), Some(json!({ "formatVersion": "1.0", "meterSerial": "M" })));
+        }
+        // A record without these details agrees on none of them, wherever it stands.
+        for records in [&[&one, &other][..], &[&other, &one], &[&one, &other, &one], &[&one, &record(json!({ "tariffText": "two" }))]] {
+            assert_eq!(merged(records), None);
+        }
+    }
 
     #[test]
     fn keeps_everything_and_the_outer_times() {
