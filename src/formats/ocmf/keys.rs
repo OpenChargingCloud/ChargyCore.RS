@@ -83,7 +83,7 @@ impl From<crate::Error> for Unusable {
 }
 
 /// Whether a key is stated, but empty. Coordinates do not need a text beside them.
-fn is_missing(key: &Value) -> bool {
+pub(super) fn is_missing(key: &Value) -> bool {
     let text = key.as_str().or_else(|| if is_public_key_xy(key) { None } else { key.str_at("value") });
     text.is_some_and(|text| trim(text).is_empty())
 }

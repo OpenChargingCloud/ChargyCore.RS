@@ -28,6 +28,8 @@ pub(crate) struct Document {
     pub(super) algorithm: Option<Algorithm>,
     pub hash: Vec<u8>,
     pub(super) decoded: Option<Decoded>,
+    /// Why the signature cannot be checked with any key.
+    pub(super) refusal: Option<(&'static str, String)>,
     /// A text, or its coordinates once it was understood.
     pub public_key: Option<Value>,
     pub public_key_encoding: Option<String>,
@@ -39,10 +41,15 @@ impl Document {
     fn new(text: &str, range: Range<usize>, raw_payload: &str, payload: Value, signature: Value) -> Self {
         let algorithm = Algorithm::of(&signature);
         let decoded = Decoded::read(&signature, algorithm);
-        let status = match (&decoded, algorithm) {
-            (Err(_), _) => VerificationResult::InvalidSignature,
-            (Ok((_, false)), _) | (_, None) => VerificationResult::UnknownSignatureFormat,
-            _ => VerificationResult::PublicKeyNotFound,
+        let unknown = |what: &str, field: &str| {
+            let details = format!("Unsupported signature {what} '{}'.", crate::json::text_of(signature.get(field)).unwrap_or_default());
+            (VerificationResult::UnknownSignatureFormat, Some(("Verification_UnknownSignatureFormat", details)))
+        };
+        let (status, refusal) = match (&decoded, algorithm) {
+            (_, None) => unknown("algorithm", "SA"),
+            (Ok((_, false)), _) => unknown("encoding", "SE"),
+            (Err(e), _) => (VerificationResult::InvalidSignature, Some(("Verification_SignatureMalformed", e.to_string()))),
+            _ => (VerificationResult::PublicKeyNotFound, None),
         };
         Self {
             raw: text[range.clone()].into(),
@@ -52,7 +59,8 @@ impl Document {
             hash: algorithm.map(|algorithm| algorithm.hash(raw_payload.as_bytes())).unwrap_or_default(),
             signature,
             algorithm,
-            decoded: decoded.ok().map(|(decoded, _)| decoded),
+            decoded: decoded.ok().and_then(|(decoded, _)| decoded),
+            refusal,
             public_key: None,
             public_key_encoding: None,
             status,

@@ -68,7 +68,7 @@ The library does not use the network. A record that is only a link becomes
 
 ## What differs from ChargyCore.TS
 
-This library follows ChargyCore.TS up to commit `8308651`, after 0.28.0. Its texts
+This library follows ChargyCore.TS up to commit `cef8282`, after 0.28.0. Its texts
 in `data/i18n.json` are the ones of ChargyCore.TS.
 
 - There is no evidence from WWCP points of interest (`wwcp-poi/v1`), because that

@@ -148,6 +148,60 @@ fn a_changed_document_stays_invalid_and_names_both_reasons() {
     assert_eq!(reading(&[&malformed, &c.key("c_publicKey.txt")]), is("InvalidSignature", &["Verification_SignatureMalformed"]));
 }
 
+/// A document with a signature that nobody made.
+fn signed_by(signature: &Value) -> InputFile {
+    let [a, ..] = meters();
+    InputFile::new("a.ocmf", format!("OCMF|{}|{}", a.forged(2, 2).split('|').nth(1).unwrap(), stringify(signature)))
+}
+
+/// An exported record gives the same reason again.
+#[test]
+fn a_refused_key_is_kept() {
+    let [_, b, ..] = meters();
+    let (unknown, malformed) = ("Verification_UnknownSignatureFormat", "Verification_SignatureMalformed");
+    for (algorithm, signature, status, code) in [
+        ("EdDSA-Ed25519", "3006020101020101", "InvalidPublicKey", DECODING),
+        ("ML-DSA-44", "3006020101020101", "InvalidPublicKey", DECODING),
+        ("ECDSA-secp256r1-SHA256", "3006020101020101", "InvalidPublicKey", DECODING),
+        ("ECDSA-brainpool256r1-SHA256", "3006020101020101", "UnknownSignatureFormat", unknown),
+        ("RSA-PSS-2048", "3006020101020101", "UnknownSignatureFormat", unknown),
+        ("ECDSA-secp256r1-SHA256", "aabb", "InvalidSignature", malformed),
+    ] {
+        let document = signed_by(&json!({ "SA": algorithm, "SD": signature }));
+        let record = verify(&[&document, &b.key("publicKey.txt")]);
+        let codes = if code == DECODING { vec![code, NO_KEY_FITS] } else { vec![code] };
+        let result = &record.json["chargingSessions"][0]["measurements"][0]["values"][0]["result"];
+        assert_eq!(status_and_codes(result), is(status, &codes), "{algorithm}");
+        assert!(stringify(&record.json).contains(&b.key_hex()), "{algorithm}");
+        assert_eq!(reading(&[&InputFile::new("record.chargy", stringify(&record.json))]), is(status, &[code]), "{algorithm}");
+    }
+}
+
+#[test]
+fn a_signature_that_cannot_be_checked_states_why() {
+    let [a, ..] = meters();
+    let key = a.key("publicKey.txt");
+    let (ecdsa, der) = ("ECDSA-secp256r1-SHA256", "3006020101020101");
+    let unknown = is("UnknownSignatureFormat", &["Verification_UnknownSignatureFormat"]);
+    let malformed = is("InvalidSignature", &["Verification_SignatureMalformed"]);
+    for (signature, expected) in [
+        (json!({ "SA": "RSA-PSS-2048", "SD": "aabb" }), &unknown),
+        (json!({ "SA": "RSA-PSS-2048", "SD": der }), &unknown),
+        (json!({ "SA": null, "SD": der }), &unknown),
+        (json!({ "SA": ecdsa, "SD": "aabb", "SE": "rot13" }), &unknown),
+        (json!({ "SA": ecdsa, "SD": der, "SE": "rot13" }), &unknown),
+        (json!({ "SA": "EdDSA-Ed25519", "SD": "aabb", "SE": "rot13" }), &unknown),
+        (json!({ "SA": ecdsa, "SD": "aabb" }), &malformed),
+        (json!({ "SA": ecdsa, "SD": 5 }), &malformed),
+        (json!({ "SA": ecdsa, "SD": der, "SE": 5 }), &malformed),
+        (json!({ "SA": "MLDSA44-Ed25519-SHA512", "SD": "aabb", "SE": "rot13" }), &malformed),
+    ] {
+        let document = signed_by(&signature);
+        assert_eq!(&reading(&[&document]), expected, "{signature}");
+        assert_eq!(&reading(&[&document, &key]), expected, "{signature}");
+    }
+}
+
 #[test]
 fn keys_are_only_tried_within_their_archive() {
     let [a, b, ..] = meters();

@@ -7,7 +7,7 @@
 //! The signature of a single OCMF document.
 
 use super::document::Document;
-use super::keys::{composite_key, elliptic_curve_key, leading_hex, raw_key, Unusable};
+use super::keys::{composite_key, elliptic_curve_key, is_missing, leading_hex, raw_key, Unusable};
 use crate::bytes::{from_base64, sha256, sha384, sha512, to_base64, to_hex};
 use crate::crypto::{Composite, Curve, PublicKey, RawAlgorithm, Signature};
 use crate::error::{bail, Result};
@@ -90,29 +90,30 @@ pub(super) enum Decoded {
 }
 
 impl Decoded {
-    /// Also returns whether the encoding is a known one. An unknown one is
-    /// tried as hexadecimal text, because a broken signature is the more
-    /// important finding.
-    pub fn read(signature: &Value, algorithm: Option<Algorithm>) -> Result<(Self, bool)> {
+    /// Also returns whether the encoding is a known one.
+    pub fn read(signature: &Value, algorithm: Option<Algorithm>) -> Result<(Option<Self>, bool)> {
         let encoding = match signature.get("SE") {
             None | Some(Value::Null) => String::new(),
             Some(Value::String(encoding)) => encoding.to_lowercase(),
             Some(_) => bail!("Invalid signature encoding"),
         };
-        let Some(text) = signature.str_at("SD") else { bail!("Missing signature") };
         let known = matches!(encoding.as_str(), "" | "hex" | "base64");
+        if !known && !matches!(algorithm, Some(Algorithm::Composite(_))) {
+            return Ok((None, false));
+        }
+        let Some(text) = signature.str_at("SD") else { bail!("Missing signature") };
         let is_base64 = encoding == "base64";
         let bytes = if is_base64 { from_base64(text) } else { leading_hex(text) };
         match algorithm {
-            Some(Algorithm::Raw(_)) => Ok((Self::Raw(bytes), known)),
+            Some(Algorithm::Raw(_)) => Ok((Some(Self::Raw(bytes)), true)),
             Some(Algorithm::Composite(_)) => {
                 let canonical = if is_base64 { to_base64(&bytes) == text } else { to_hex(&bytes) == text.to_lowercase() };
                 if !known || !canonical {
                     bail!("Non-canonical composite signature encoding");
                 }
-                Ok((Self::Raw(bytes), known))
+                Ok((Some(Self::Raw(bytes)), true))
             }
-            _ => Ok((Self::Ecdsa(Signature::from_der(&bytes)?), known)),
+            _ => Ok((Some(Self::Ecdsa(Signature::from_der(&bytes)?)), true)),
         }
     }
 
@@ -133,7 +134,8 @@ pub(super) struct Candidate<'a> {
 /// key of the document.
 pub(super) fn check(i18n: &I18n, document: &mut Document, Candidate { key, encoding }: Candidate<'_>) {
     use VerificationResult::{InvalidPublicKey, PublicKeyNotFound, UnknownPublicKeyFormat, UnknownSignatureFormat};
-    document.public_key = None;
+    // A refused key is kept as well, or the record could not be checked again.
+    document.public_key = Some(key.clone()).filter(|key| !is_missing(key));
     document.public_key_encoding = encoding.map(Into::into);
     document.errors.clear();
     let unsupported = "Verification_UnknownSignatureFormat";
@@ -161,9 +163,6 @@ pub(super) fn check(i18n: &I18n, document: &mut Document, Candidate { key, encod
         Some(Algorithm::Composite(composite)) => composite_key(composite, key, encoding)
             .map(|key| composite.verify(document.raw_payload.as_bytes(), raw_signature(document)?, &key)),
     };
-    if document.public_key.is_none() {
-        document.public_key = Some(key.clone());
-    }
     // A key that cannot be used says nothing about the signature.
     let valid = match valid {
         Ok(valid) => valid,
@@ -201,12 +200,13 @@ pub(super) enum Keys<'a> {
 /// When none fits, the result of the first key stays. A key that could be used
 /// and was refused says more than one that could not.
 pub(super) fn check_any(i18n: &I18n, document: &mut Document, keys: Keys<'_>) {
-    if document.status != VerificationResult::PublicKeyNotFound {
-        // There is nothing to verify, but the only key belongs to the document.
+    if let Some((code, details)) = document.refusal.take() {
+        document.errors.push(i18n.error(code, Some(details)));
+        // No key is tried, but the document keeps the first one.
         (document.public_key, document.public_key_encoding) = match keys {
             Keys::None => return,
             Keys::One(Candidate { key, encoding }) => (Some(key.clone()), encoding.map(Into::into)),
-            Keys::AnyOf(_, encoding) => (None, encoding.map(Into::into)),
+            Keys::AnyOf(keys, encoding) => (keys.first().cloned(), encoding.map(Into::into)),
         };
         return;
     }
