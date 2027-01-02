@@ -186,10 +186,10 @@ fn detached_keys_stay_in_their_archive() {
     let outside = record(&[keyless, InputFile::new(key.0, key.1.clone())]);
     assert_ne!(outside.sessions().next().unwrap().status(), SessionVerificationResult::ValidSignature);
 
+    // Of two keys with the same name the fitting one is taken.
     for pair in [[&document, &key, &wrong], [&document, &wrong, &key], [&key, &wrong, &document]] {
         let session = sessions_of_report(&files(&pair)).remove(0);
-        assert!(session.items("errorCodes").any(|code| code == "AMBIGUOUS_EXTERNAL_KEY"), "{session}");
-        assert_ne!(session["dimensions"]["signature"], "valid");
+        assert_eq!((&session["dimensions"]["signature"], session.items("errorCodes").len()), (&json!("valid"), 0), "{session}");
     }
     // The same key twice is no contradiction.
     let twice = sessions_of_report(&files(&[&document, &key, &key])).remove(0);

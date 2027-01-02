@@ -32,7 +32,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use self::document::Document;
-use self::signature::{check_any, Candidate};
+use self::signature::{check_any, Candidate, Keys};
 use super::parsed;
 use crate::i18n::I18n;
 use crate::import::trim;
@@ -50,21 +50,32 @@ pub(crate) struct ExternalKey<'a> {
     pub encoding: Option<&'a str>,
 }
 
-/// One file, which can contain several OCMF documents.
-pub(crate) fn parse(i18n: &I18n, document: &str, key: ExternalKey<'_>) -> Parsed {
-    parse_all(i18n, &[document], &[key], &Value::Null)
+/// One file, which can contain several OCMF documents, with the key files that
+/// came with it.
+pub(crate) fn parse(i18n: &I18n, document: &str, keys: &[&str]) -> Parsed {
+    match keys {
+        [] => parse_all(i18n, &[document], ExternalKey::default(), &Value::Null),
+        keys => parse_with_any(i18n, &[document], keys),
+    }
 }
 
-/// The documents of a session. Each may be signed with any of the keys.
+/// The documents of a session with the key that is stated for them.
 /// `container` holds what a surrounding format knows.
-pub(crate) fn parse_all(i18n: &I18n, documents: &[&str], keys: &[ExternalKey<'_>], container: &Value) -> Parsed {
-    finish(i18n, import_with(i18n, documents, keys, container, false))
+pub(crate) fn parse_all(i18n: &I18n, documents: &[&str], key: ExternalKey<'_>, container: &Value) -> Parsed {
+    finish(i18n, import_with(i18n, documents, key, container, false))
+}
+
+/// The documents of a session, each of which can be signed with any of the
+/// keys. They are hexadecimal.
+pub(crate) fn parse_with_any(i18n: &I18n, documents: &[&str], keys: &[&str]) -> Parsed {
+    let keys: Vec<Value> = keys.iter().map(|key| (*key).into()).collect();
+    finish(i18n, import(i18n, documents, Keys::AnyOf(&keys, Some("hex")), &Value::Null, false))
 }
 
 /// As [`parse_all`], for a format that states one complete document of the
 /// same session per entry. Fails instead of returning a part of them.
 pub(super) fn parse_exactly(i18n: &I18n, documents: &[&str], key: ExternalKey<'_>, container: &Value) -> Parsed {
-    finish(i18n, import_with(i18n, documents, &[key], container, true))
+    finish(i18n, import_with(i18n, documents, key, container, true))
 }
 
 /// A record whose readings name their document by its index.
@@ -89,21 +100,22 @@ fn finish(i18n: &I18n, import: Result<Import, SessionCryptoResult>) -> Parsed {
     parsed(i18n, record)
 }
 
-fn import_with(i18n: &I18n, texts: &[&str], keys: &[ExternalKey<'_>], container: &Value, exact: bool)
+fn import_with(i18n: &I18n, texts: &[&str], key: ExternalKey<'_>, container: &Value, exact: bool)
     -> Result<Import, SessionCryptoResult>
 {
-    let values: Vec<(Value, Option<&str>)> = keys.iter().filter_map(|key| Some((key.value?.into(), key.encoding))).collect();
-    let candidates: Vec<Candidate<'_>> = values.iter().map(|(key, encoding)| Candidate { key, encoding: *encoding }).collect();
-    let mut import = import(i18n, texts, &candidates, container, exact)?;
-    if let (true, Some(ExternalKey { encoding: Some(encoding), .. })) = (candidates.is_empty(), keys.first()) {
+    let value: Option<Value> = key.value.map(Into::into);
+    let Some(value) = &value else {
+        let mut import = import(i18n, texts, Keys::None, container, exact)?;
+        // The documents still state how keys are written here.
         for document in &mut import.documents {
-            document.public_key_encoding = Some((*encoding).into());
+            document.public_key_encoding = key.encoding.map(Into::into);
         }
-    }
-    Ok(import)
+        return Ok(import);
+    };
+    import(i18n, texts, Keys::One(Candidate { key: value, encoding: key.encoding }), container, exact)
 }
 
-fn import(i18n: &I18n, texts: &[&str], candidates: &[Candidate<'_>], container: &Value, exact: bool)
+fn import(i18n: &I18n, texts: &[&str], keys: Keys<'_>, container: &Value, exact: bool)
     -> Result<Import, SessionCryptoResult>
 {
     let unreadable = |reason: &str| invalid(i18n, &(i18n.localized("The given OCMF data could not be parsed") + reason));
@@ -118,7 +130,7 @@ fn import(i18n: &I18n, texts: &[&str], candidates: &[Candidate<'_>], container: 
         return Err(unreadable(": Too many meter readings in one document!"));
     }
     for document in &mut documents {
-        check_any(i18n, document, candidates);
+        check_any(i18n, document, keys);
     }
 
     let transactions = transactions(&documents);

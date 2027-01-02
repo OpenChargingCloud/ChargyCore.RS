@@ -214,7 +214,7 @@ fn check(i18n: &I18n, evse_id: Option<&str>, measurements: &[Value], binding: &M
     }
 
     let external = ocmf::ExternalKey { value: Some(&key.verification_hex), encoding: Some("hex") };
-    let Parsed::Record(record) = ocmf::parse_all(i18n, &material.documents, &[external], &Value::Null) else {
+    let Parsed::Record(record) = ocmf::parse_all(i18n, &material.documents, external, &Value::Null) else {
         return (Unsupported, "The original OCMF documents could not be parsed with the authorized key".into());
     };
     let Some([session]) = record.json.arr_at("chargingSessions").map(Vec::as_slice) else {

@@ -263,14 +263,15 @@ fn read(text: &str) -> Result<Value> {
     }))
 }
 
-/// `public_key` is a key that arrived together with the document.
-pub(crate) fn parse(i18n: &I18n, document: &str, public_key: Option<&str>) -> Parsed {
-    let read = read(document).and_then(|document| Ok((document, public_key.map(public_key_hex).transpose()?)));
-    match read {
+/// `public_keys` are the key files for the document. They can be of any kind,
+/// but when there are some, one of them must be the key of the document.
+pub(crate) fn parse(i18n: &I18n, document: &str, public_keys: &[&str]) -> Parsed {
+    let is_key_of = |document: &Value| public_keys.iter().any(|key| public_key_hex(key).is_ok_and(|key| document["publicKeyHex"] == key.as_str()));
+    match read(document) {
         Err(e) => Parsed::Failed(i18n.failure(SessionVerificationResult::InvalidSessionFormat, e.message())),
-        Ok((document, Some(key))) if document["publicKeyHex"] != key.as_str() =>
+        Ok(document) if !public_keys.is_empty() && !is_key_of(&document) =>
             Parsed::Failed(i18n.failure(SessionVerificationResult::InvalidPublicKey, "Wrong Public Key").with_certainty(1.0)),
-        Ok((document, _)) => parsed(i18n, record(&document)),
+        Ok(document) => parsed(i18n, record(&document)),
     }
 }
 
@@ -524,11 +525,12 @@ mod tests {
     #[test]
     fn a_separate_key_has_to_match() {
         let key = VALID.split("(PK:").nth(1).unwrap().split(')').next().unwrap();
-        let parse = |key: &str| parse(&I18n::new(["en"]), VALID, Some(key));
+        let parse = |key: &str| parse(&I18n::new(["en"]), VALID, &[key]);
         assert!(matches!(parse(&format!("{DER_KEY_PREFIX}{key}")), Parsed::Record(_)));
         let other = format!("{}00", &key[..128]);
         assert!(matches!(parse(&other), Parsed::Failed(result) if result.status == SessionVerificationResult::InvalidPublicKey));
-        assert!(matches!(parse("12"), Parsed::Failed(result) if result.status == SessionVerificationResult::InvalidSessionFormat));
+        // Key files can be of any kind.
+        assert!(matches!(parse("12"), Parsed::Failed(result) if result.status == SessionVerificationResult::InvalidPublicKey));
     }
 
     #[test]

@@ -184,23 +184,55 @@ pub(super) fn check(i18n: &I18n, document: &mut Document, Candidate { key, encod
     }
 }
 
-/// Verifies a document with the first of several keys that fits. Some meters
-/// sign the values at the start and at the end with another key than those in
-/// between, and an operator can have several keys while it replaces one.
-pub(super) fn check_any(i18n: &I18n, document: &mut Document, candidates: &[Candidate<'_>]) {
+/// The keys of a document.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Keys<'a> {
+    None,
+    /// The one that is stated for it.
+    One(Candidate<'a>),
+    /// All that are available, and how they are encoded.
+    AnyOf(&'a [Value], Option<&'a str>),
+}
+
+/// Verifies a document with the first key that fits. Some meters sign the
+/// values at the start and at the end with another key than those in between,
+/// and an operator can have several keys while it replaces one.
+///
+/// When none fits, the result of the first key stays. A key that could be used
+/// and was refused says more than one that could not.
+pub(super) fn check_any(i18n: &I18n, document: &mut Document, keys: Keys<'_>) {
     if document.status != VerificationResult::PublicKeyNotFound {
         // There is nothing to verify, but the only key belongs to the document.
-        if let [Candidate { key, encoding }, others @ ..] = candidates {
-            document.public_key = others.is_empty().then(|| (*key).clone());
-            document.public_key_encoding = encoding.map(Into::into);
-        }
+        (document.public_key, document.public_key_encoding) = match keys {
+            Keys::None => return,
+            Keys::One(Candidate { key, encoding }) => (Some(key.clone()), encoding.map(Into::into)),
+            Keys::AnyOf(_, encoding) => (None, encoding.map(Into::into)),
+        };
         return;
     }
-    for candidate in candidates {
-        check(i18n, document, *candidate);
-        if document.status == VerificationResult::ValidSignature {
-            return;
+    let (keys, encoding) = match keys {
+        Keys::None => return,
+        Keys::One(candidate) => return check(i18n, document, candidate),
+        Keys::AnyOf(keys, encoding) => (keys, encoding),
+    };
+    let mut best = None;
+    for (index, key) in keys.iter().enumerate() {
+        check(i18n, document, Candidate { key, encoding });
+        match document.status {
+            VerificationResult::ValidSignature => return,
+            VerificationResult::InvalidSignature if !matches!(best, Some((_, VerificationResult::InvalidSignature))) =>
+                best = Some((index, VerificationResult::InvalidSignature)),
+            status => best = best.or(Some((index, status))),
         }
+    }
+    let Some((best, _)) = best else { return };
+    if best + 1 < keys.len() {
+        check(i18n, document, Candidate { key: &keys[best], encoding });
+    }
+    // Nobody can tell a missing key from changed data.
+    let code = document.errors.first().and_then(|error| error.code.as_deref());
+    if matches!(code, Some("Verification_SignatureMismatch" | "Verification_PublicKeyDecodingFailed")) {
+        document.errors.push(i18n.error("Verification_NoSuppliedKeyFits", Some(keys.len().to_string())));
     }
 }
 

@@ -45,6 +45,7 @@ use crate::display::groups;
 use crate::error::Result;
 use crate::i18n::I18n;
 use crate::json::{json, JsonExt, ObjectBuilder, Value};
+use crate::verification::DetachedKeys;
 use crate::model::{
     CryptoResult, Issue, Level, Parsed, Record, SessionCryptoResult, SessionOrigin, SessionVerificationResult,
     SignatureMaterial, SignedScope, VerificationResult,
@@ -105,7 +106,7 @@ pub(crate) struct Verifier<'a> {
     /// The record of the session, as it was before the verification.
     pub record: &'a Value,
     /// Keys that arrived in the same container as the document.
-    pub detached_keys: &'a [Value],
+    pub detached: &'a DetachedKeys,
 }
 
 /// A reading and where it is.

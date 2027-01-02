@@ -40,7 +40,7 @@ fn mutated(text: &str, range: &Range<usize>, random: &mut Random) -> String {
 
 fn ocmf(text: &str) -> Option<Record> {
     let key = ExternalKey { value: Some(OCMF_KEY.trim()), encoding: Some("hex") };
-    match parse_all(&I18n::new(["en"]), &[text], &[key], &Value::Null) {
+    match parse_all(&I18n::new(["en"]), &[text], key, &Value::Null) {
         Parsed::Record(record) => Some(record),
         Parsed::Failed(_) => None,
     }

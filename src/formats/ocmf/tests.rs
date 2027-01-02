@@ -51,8 +51,12 @@ fn signed(counter: &str, readings: &[(&str, &str, f64)]) -> String {
 }
 
 fn parse_with(documents: &[&str], keys: &[&str], encoding: Option<&str>, container: Value) -> Parsed {
-    let keys: Vec<_> = keys.iter().map(|key| ExternalKey { value: Some(*key), encoding }).collect();
-    parse_all(&I18n::new(["en"]), documents, &keys, &container)
+    let i18n = I18n::new(["en"]);
+    match keys {
+        [] => parse_all(&i18n, documents, ExternalKey { value: None, encoding }, &container),
+        [key] => parse_all(&i18n, documents, ExternalKey { value: Some(key), encoding }, &container),
+        keys => parse_with_any(&i18n, documents, keys),
+    }
 }
 
 fn read(documents: &[&str]) -> Record {

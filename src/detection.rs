@@ -8,10 +8,9 @@
 
 use std::sync::Arc;
 
-use crate::formats::ocmf::ExternalKey;
 use crate::formats::{alfen, charge_it, charge_point, contexts, mennekes, ocmf, ocpi, pcdf, ptb, safe_xml, xml_container};
 use crate::i18n::I18n;
-use crate::import::{key_id_from_file_name, parse_key_file, trim, KeyFile, Scopes};
+use crate::import::{CompanionKeys, key_id_from_file_name, parse_key_file, trim, KeyFile, Scopes};
 use crate::json::{self, json, JsonExt, Value};
 use crate::model::{
     for_each_reading, is_charge_transparency_record, is_public_key, is_public_key_lookup, InputFile, Parsed, Record,
@@ -27,8 +26,6 @@ pub const URL_CONTEXT: &str = "https://open.charging.cloud/contexts/URL";
 pub(crate) struct Detected {
     pub file: InputFile,
     pub outcome: Outcome,
-    /// Several different keys could belong to the document.
-    pub ambiguous_keys: bool,
 }
 
 impl From<Parsed> for Outcome {
@@ -42,10 +39,6 @@ impl From<Parsed> for Outcome {
 
 fn text_of(file: &InputFile) -> String {
     trim(&String::from_utf8_lossy(&file.data)).to_string()
-}
-
-fn needs_key(text: &str) -> bool {
-    text.starts_with("OCMF") || text.starts_with("\"OCMF") || pcdf::is_pcdf(text)
 }
 
 /// The content of `"…"` when it starts with `prefix`, with or without quotes.
@@ -71,8 +64,11 @@ pub(crate) fn detect(i18n: &I18n, files: Vec<InputFile>, scopes: &mut Scopes,
         let scope = scopes.of(file);
         if let Some(KeyFile::Key { hex, .. }) = &key {
             scope.raw.entry(key_id_from_file_name(&file.name)).or_default().insert(hex.to_lowercase());
-        } else if needs_key(&text) {
+        } else if pcdf::is_pcdf(&text) {
             scope.documents += 1;
+        } else if text.starts_with("OCMF") || text.starts_with("\"OCMF") {
+            scope.documents += 1;
+            scope.ocmf_documents += text.matches("OCMF").count();
         }
         texts.push((text, key));
     }
@@ -85,15 +81,9 @@ pub(crate) fn detect(i18n: &I18n, files: Vec<InputFile>, scopes: &mut Scopes,
             continue;
         }
         let scope = scopes.of(&file);
-        // A key without a name of its own belongs to the only document.
-        let candidates = scope.raw.get(&key_id_from_file_name(&file.name))
-            .or_else(|| if scope.documents == 1 && scope.raw.len() == 1 { scope.raw.get("") } else { None });
-        let companion = candidates.filter(|keys| keys.len() == 1).and_then(|keys| keys.first()).cloned();
-        let ambiguous_keys = candidates.is_some_and(|keys| keys.len() > 1) && needs_key(&text);
-
         // A text with replacement characters is not what was signed.
         let proofs = proofs.map(|association| (association, std::str::from_utf8(&file.data).is_ok()));
-        let mut outcome = detect_text(i18n, &text, key, companion.as_deref(), proofs);
+        let mut outcome = detect_text(i18n, &file.name, &text, key, scope, proofs);
         match &mut outcome {
             Outcome::Record(record) => {
                 let source = Arc::new(file.clone());
@@ -105,20 +95,21 @@ pub(crate) fn detect(i18n: &I18n, files: Vec<InputFile>, scopes: &mut Scopes,
             Outcome::PublicKeys(lookup) => scope.public_keys.extend(lookup.items("publicKeys").cloned()),
             _ => {}
         }
-        detected.push(Detected { file, outcome, ambiguous_keys });
+        detected.push(Detected { file, outcome });
     }
     (detected, certificates)
 }
 
-fn detect_text(i18n: &I18n, text: &str, key: Option<KeyFile>, companion: Option<&str>, proofs: Option<(Association, bool)>) -> Outcome {
+fn detect_text(i18n: &I18n, name: &str, text: &str, key: Option<KeyFile>, companions: &CompanionKeys,
+               proofs: Option<(Association, bool)>) -> Outcome {
     if text.starts_with('<') {
         return detect_xml(i18n, text);
     }
     if let Some(document) = unquoted(text, "OCMF") {
-        return ocmf::parse(i18n, document, ExternalKey { value: companion, encoding: companion.map(|_| "hex") }).into();
+        return ocmf::parse(i18n, document, &companions.ocmf_keys(&key_id_from_file_name(name))).into();
     }
     if pcdf::is_pcdf(text) {
-        return pcdf::parse(i18n, text, companion).into();
+        return pcdf::parse(i18n, text, &companions.keys_for(&key_id_from_file_name(name))).into();
     }
     if let Some(data_set) = unquoted(text, "AP;") {
         return alfen::parse_lines(i18n, data_set).into();

@@ -34,7 +34,7 @@ pub(crate) fn parse(i18n: &I18n, document: &Document<'_>) -> Parsed {
         "alfen" => alfen::parse(i18n, &data_sets, &container),
         "ocmf" => {
             let key = ocmf::ExternalKey { value: Some(&content.public_key), encoding: Some(&content.key_encoding) };
-            ocmf::parse_all(i18n, &data_sets, &[key], &container)
+            ocmf::parse_all(i18n, &data_sets, key, &container)
         }
         "edl_40_p" | "isa_edl_40_p" | "sml_edl40_p" => edl40::parse(i18n, &content.data_sets, Some(&content.public_key), &container),
         _ => failed("UnknownOrInvalidChargingSessionFormat"),

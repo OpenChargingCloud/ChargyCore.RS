@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use super::document::Document;
-use super::signature::Candidate;
+use super::signature::{Candidate, Keys};
 use super::{import, Import, MAX_EXPANSION};
 use crate::decimal::same_decimal;
 use crate::formats::signed_readings::{is_missing_or, is_signed_meter, states_phenomena, with_status};
@@ -92,9 +92,8 @@ impl Originals<'_> {
         if let Some(import) = self.known.get(&id) {
             return import.clone();
         }
-        let keys = key.as_array().map_or(std::slice::from_ref(key), Vec::as_slice);
-        let candidates: Vec<Candidate<'_>> = keys.iter().map(|key| Candidate { key, encoding }).collect();
-        let import = Rc::new(import(self.verifier.i18n, &[raw], &candidates, &Value::Null, false).ok());
+        let keys = key.as_array().map_or(Keys::One(Candidate { key, encoding }), |keys| Keys::AnyOf(keys, encoding));
+        let import = Rc::new(import(self.verifier.i18n, &[raw], keys, &Value::Null, false).ok());
         self.expansion += import.as_ref().as_ref().map_or(0, |import| import.expansion);
         if self.expansion > MAX_EXPANSION {
             self.known.clear();

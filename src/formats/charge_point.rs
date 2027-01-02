@@ -216,18 +216,19 @@ fn check_session(verifier: &Verifier<'_>, session: &mut Value, origin: &mut Sess
     if session.has("EVSEId") && session.str_at("EVSEId").is_none() {
         bail!("Invalid EVSE identification!");
     }
-    let keys = match find_keys(verifier, session) {
+    let Keys { keys, any_separate } = match find_keys(verifier, session) {
         Ok(keys) => keys,
         Err(result) => return Ok(result),
     };
     let mut status = SessionVerificationResult::UnknownSessionFormat;
     let is_signed = |signature: &&Value| !text.is_empty() && !signature.is_null() && signature.as_str() != Some("");
     if let Some(signature) = session.get("signature").filter(is_signed).cloned() {
-        for key in keys {
+        for &key in &keys {
             let algorithm = algorithm_name(key.get("algorithm")).unwrap_or_default();
-            let Some((curve, hash)) = hash_for(algorithm, text.as_bytes()) else { continue };
+            let Some(curve) = curve_of(algorithm) else { continue };
+            let hash = hash_for(curve, text.as_bytes());
             let value = key.str_at("value").unwrap_or_default();
-            if !PublicKey::from_hex(curve, value)?.verify(&hash, &Signature::from_json(curve, &signature)?) {
+            if !read_key(curve, value)?.verify(&hash, &Signature::from_json(curve, &signature)?) {
                 status = SessionVerificationResult::InvalidSignature;
                 continue;
             }
@@ -265,7 +266,12 @@ fn check_session(verifier: &Verifier<'_>, session: &mut Value, origin: &mut Sess
         result.errors.push(verifier.i18n.error(MISMATCH, None));
         return Ok(result);
     }
-    Ok(SessionCryptoResult::new(status).with_certainty(0.5))
+    let mut result = SessionCryptoResult::new(status).with_certainty(0.5);
+    // With separate key files nobody can tell a missing key from changed data.
+    if any_separate && status == SessionVerificationResult::InvalidSignature {
+        result.errors.push(verifier.i18n.error("Verification_NoSuppliedKeyFits", Some(keys.len().to_string())));
+    }
+    Ok(result)
 }
 
 /// Compares the readings, which are what is shown, with those of the signed
@@ -304,25 +310,46 @@ fn mark_unsigned_readings(i18n: &I18n, session: &mut Value, text: &str) -> bool 
     unsigned.is_empty()
 }
 
-fn hash_for(algorithm: &str, text: &[u8]) -> Option<(Curve, Vec<u8>)> {
+/// The curves a charging station signs with.
+fn curve_of(algorithm: &str) -> Option<Curve> {
     Some(match algorithm {
-        "secp224k1" => (Curve::Secp224k1, sha256(text)),
-        "secp256r1" => (Curve::Secp256r1, sha256(text)),
-        "secp384r1" => (Curve::Secp384r1, sha384(text)),
-        "secp521r1" => (Curve::Secp521r1, sha512(text)),
+        "secp224k1" => Curve::Secp224k1,
+        "secp256r1" => Curve::Secp256r1,
+        "secp384r1" => Curve::Secp384r1,
+        "secp521r1" => Curve::Secp521r1,
         _ => return None,
     })
 }
 
-/// The keys for the charging station of the session. Without a match all keys
-/// of the record are tried, but never foreign ones that arrived next to it.
-fn find_keys<'v>(verifier: &Verifier<'v>, session: &Value) -> std::result::Result<Vec<&'v Value>, SessionCryptoResult> {
+fn hash_for(curve: Curve, text: &[u8]) -> Vec<u8> {
+    match curve {
+        Curve::Secp384r1 => sha384(text),
+        Curve::Secp521r1 => sha512(text),
+        _ => sha256(text),
+    }
+}
+
+/// The keys to try on a session.
+struct Keys<'v> {
+    keys: Vec<&'v Value>,
+    /// Whether some of them came as separate files.
+    any_separate: bool,
+}
+
+/// The keys of the record for the EVSE of the session, or all of them when
+/// there is none. Separate key files are tried as well, those for the EVSE
+/// first, and the signature decides. A key that states another EVSE itself is
+/// not used.
+fn find_keys<'v>(verifier: &Verifier<'v>, session: &Value) -> std::result::Result<Keys<'v>, SessionCryptoResult> {
     let id = session.str_at("EVSEId").map(|id| id.replace(':', "").replace('-', "_"));
+    let stated_evse = |key: &'v Value| key.get("subject").and_then(|subject| subject.get("EVSEId"));
+    let is_for_evse = |key: &&'v Value| {
+        let stated = stated_evse(key).filter(|evse| !evse.is_null()).or_else(|| key.get("@id"));
+        id.is_some() && stated.and_then(Value::as_str) == id.as_deref()
+    };
     let embedded = || verifier.record.items("publicKeys");
-    let matches: Vec<&Value> = embedded().chain(verifier.detached_keys).filter(|key| {
-        let subject = key.get("subject").and_then(|subject| subject.get("EVSEId")).or_else(|| key.get("@id"));
-        id.is_some() && subject.and_then(Value::as_str) == id.as_deref()
-    }).collect();
+    let matches: Vec<&Value> = embedded().filter(is_for_evse).collect();
+    // A record must not contradict itself.
     let value = |key: &Value| key.str_at("value").unwrap_or_default().to_lowercase();
     if matches.iter().any(|key| value(key) != value(matches[0])) {
         let mut result = SessionCryptoResult::new(SessionVerificationResult::InvalidPublicKey);
@@ -330,11 +357,35 @@ fn find_keys<'v>(verifier: &Verifier<'v>, session: &Value) -> std::result::Resul
         result.errors.push(Issue::new(message, Level::High).with_code("AMBIGUOUS_EXTERNAL_KEY"));
         return Err(result);
     }
-    let keys = if matches.is_empty() { embedded().collect() } else { matches };
+    let (mut separate, others): (Vec<&Value>, Vec<&Value>) = verifier.detached.keys.iter()
+        .filter(|key| algorithm_name(key.get("algorithm")).is_some_and(|name| curve_of(name).is_some()))
+        .partition(is_for_evse);
+    let mut keys = if matches.is_empty() && separate.is_empty() { embedded().collect() } else { matches };
+    if verifier.detached.try_all {
+        separate.extend(others.into_iter().filter(|key| stated_evse(key).is_none()));
+    }
+    let any_separate = !separate.is_empty();
+    keys.extend(separate);
     if keys.is_empty() {
         return Err(verifier.i18n.failure(SessionVerificationResult::PublicKeyNotFound, "Public key notFound"));
     }
-    Ok(keys)
+    // A broken key must not prevent the next one from being tried.
+    if keys.iter().any(|key| is_readable(key)) {
+        keys.retain(|key| is_readable(key));
+    }
+    Ok(Keys { keys, any_separate })
+}
+
+/// Whether the key can be read, which says nothing about a signature yet.
+fn is_readable(key: &Value) -> bool {
+    let curve = algorithm_name(key.get("algorithm")).and_then(curve_of);
+    curve.zip(key.str_at("value")).is_some_and(|(curve, value)| read_key(curve, value).is_ok())
+}
+
+/// On secp224k1 only the form is checked. Other points fit no signature.
+fn read_key(curve: Curve, value: &str) -> Result<PublicKey> {
+    let key = PublicKey::from_hex(curve, value)?;
+    if curve == Curve::Secp224k1 && key.as_bytes()[0] == 4 { Ok(key) } else { key.validated() }
 }
 
 pub(crate) fn details(d: &Details<'_>, context: ReadingContext<'_>) -> Result<Value> {

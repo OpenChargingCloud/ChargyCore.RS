@@ -124,7 +124,7 @@ fn record(container: &str) -> Value {
     let container = parse(container).unwrap();
     let key = ExternalKey { value: container.str_at("publicKey"), encoding: Some("base64") };
     let documents = ["ocmfBegin", "ocmfEnd"].map(|name| container.str_at(name).unwrap());
-    match ocmf::parse_all(Chargy::default().i18n(), &documents, &[key], &Value::Null) {
+    match ocmf::parse_all(Chargy::default().i18n(), &documents, key, &Value::Null) {
         Parsed::Record(record) => record.json,
         Parsed::Failed(e) => panic!("{e:?}"),
     }
@@ -408,7 +408,7 @@ fn originals() -> [String; 2] {
 /// The record of these documents, which names this key or none.
 fn record_of(documents: &[&str], key: Option<&str>) -> Value {
     let key = ExternalKey { value: key, encoding: Some("hex") };
-    match ocmf::parse_all(Chargy::default().i18n(), documents, &[key], &Value::Null) {
+    match ocmf::parse_all(Chargy::default().i18n(), documents, key, &Value::Null) {
         Parsed::Record(record) => record.json,
         Parsed::Failed(e) => panic!("{e:?}"),
     }

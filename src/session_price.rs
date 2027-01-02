@@ -50,7 +50,7 @@ pub fn read_price_context(i18n: &I18n, session: &Value) -> Result<SessionPriceCo
     if measurements.iter().any(|measurement| measurement.str_at("energyMeterId") != Some(meter)) {
         bail!("Exactly one meter and original signed OCMF data are required");
     }
-    let Parsed::Record(record) = ocmf::parse_all(i18n, &documents, &[ExternalKey::default()], &Value::Null) else {
+    let Parsed::Record(record) = ocmf::parse_all(i18n, &documents, ExternalKey::default(), &Value::Null) else {
         bail!("Price binding needs one original OCMF session");
     };
     let Some([original]) = record.json.arr_at("chargingSessions").map(Vec::as_slice) else {

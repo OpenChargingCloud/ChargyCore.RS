@@ -23,8 +23,8 @@ use crate::{dcc, ev, Chargy};
 #[derive(Debug, Clone, Default)]
 pub(crate) struct DetachedKeys {
     pub keys: Vec<Value>,
-    /// Several different keys could belong to the document.
-    pub ambiguous: bool,
+    /// Whether all of them are tried, or only those for the EVSE of a session.
+    pub try_all: bool,
 }
 
 /// Every series must be a list of readings, or nothing can be verified.
@@ -69,11 +69,11 @@ fn try_verify(chargy: &Chargy, original: &Record, detached: &DetachedKeys, trust
     }
     // Verifiers look at the record while they change the session.
     let context = Arc::new(record.json.clone());
-    let verifier = Verifier { i18n, devices: &devices, record: &context, detached_keys: &detached.keys };
+    let verifier = Verifier { i18n, devices: &devices, record: &context, detached };
     for index in 0..record.origins.len() {
         let mut session = record.json["chargingSessions"][index].take();
         let origin = &mut record.origins[index];
-        let implausible = verify_session(chargy, &verifier, &mut session, origin, detached.ambiguous, trust);
+        let implausible = verify_session(chargy, &verifier, &mut session, origin, trust);
         record.json["chargingSessions"][index] = session;
         if implausible {
             let level = chargy.validation_rules().total_energy_level();
@@ -86,7 +86,7 @@ fn try_verify(chargy: &Chargy, original: &Record, detached: &DetachedKeys, trust
 
 /// Returns whether the energy of the session is implausible.
 fn verify_session(chargy: &Chargy, verifier: &Verifier<'_>, session: &mut Value, origin: &mut SessionOrigin,
-                  ambiguous_keys: bool, trust: Trust<'_>) -> bool {
+                  trust: Trust<'_>) -> bool {
     let i18n = chargy.i18n();
     origin.verified_by.clear();
     origin.signature = None;
@@ -100,9 +100,6 @@ fn verify_session(chargy: &Chargy, verifier: &Verifier<'_>, session: &mut Value,
         measurement.shift_remove("verificationResult");
     }
     let mut station = formats::verify_session(verifier, session, origin);
-    if ambiguous_keys {
-        station.errors.push(Issue::new(i18n.multilanguage("Conflicting detached public keys"), Level::High).with_code("AMBIGUOUS_EXTERNAL_KEY"));
-    }
     let outdated = outdated_algorithms(session, origin);
     if !outdated.is_empty() {
         station.warnings.push(i18n.warning("Verification_OutdatedCryptography", Level::Medium, Some(outdated.join(", "))));

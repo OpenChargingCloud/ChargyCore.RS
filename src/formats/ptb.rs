@@ -39,7 +39,7 @@ pub(crate) fn parse(i18n: &I18n, document: &Value) -> Parsed {
         }],
     });
     let key = ExternalKey { value: document.str_at("publicKey"), encoding: Some("base64") };
-    ocmf::parse_all(i18n, &[text("ocmfBegin"), text("ocmfEnd")], &[key], &container)
+    ocmf::parse_all(i18n, &[text("ocmfBegin"), text("ocmfEnd")], key, &container)
 }
 
 /// Everything that is wrong with the container, as `path problem`.

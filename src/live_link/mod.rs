@@ -89,12 +89,13 @@ pub(crate) fn meter_values(i18n: &I18n, live_link: &Value) -> Option<Record> {
         }
     }
     unusable.truncate(MAX_REPORTED_KEYS);
-    let mut keys: Vec<ExternalKey<'_>> = usable.iter().map(|hex| ExternalKey { value: Some(hex), encoding: Some("hex") }).collect();
-    if keys.is_empty() {
-        // The documents still state how keys are written here.
-        keys.push(ExternalKey { value: None, encoding: Some("hex") });
-    }
-    match ocmf::parse_all(i18n, &documents, &keys, &Value::Null) {
+    let keys: Vec<&str> = usable.iter().map(String::as_str).collect();
+    let record = if keys.is_empty() {
+        ocmf::parse_all(i18n, &documents, ExternalKey { value: None, encoding: Some("hex") }, &Value::Null)
+    } else {
+        ocmf::parse_with_any(i18n, &documents, &keys)
+    };
+    match record {
         Parsed::Record(mut record) => {
             report_unusable_keys(i18n, &mut record, &unusable);
             Some(record)

@@ -13,7 +13,7 @@ use crate::document_signatures::DocumentPublicKey;
 use crate::error::{Error, Result};
 use crate::formats::{reading_details, Details, ReadingContext};
 use crate::i18n::I18n;
-use crate::import::{read_qr_codes, unpack_archives, unpack_pdfs, Scopes};
+use crate::import::{read_qr_codes, unpack_archives, unpack_pdfs, Scopes, MAX_KEY_ATTEMPTS};
 use crate::json::Value;
 use crate::merge;
 use crate::meter_keys::MeterKeyPolicy;
@@ -178,10 +178,12 @@ impl Chargy {
         let mut merged = merge::empty();
         let mut devices = Devices::default();
         let mut first = true;
-        for Detected { file, outcome, ambiguous_keys } in detected {
+        let sessions: usize = detected.iter().map(|detected| if let Outcome::Record(record) = &detected.outcome { record.sessions().len() } else { 0 }).sum();
+        for Detected { file, outcome } in detected {
             let failure = match outcome {
                 Outcome::Record(record) => {
-                    let keys = DetachedKeys { keys: scopes.of(&file).public_keys.clone(), ambiguous: ambiguous_keys };
+                    let keys = scopes.of(&file).public_keys.clone();
+                    let keys = DetachedKeys { try_all: keys.len().saturating_mul(sessions) <= MAX_KEY_ATTEMPTS, keys };
                     match verification::verify(self, &record, &keys, trust) {
                         Ok(record) => {
                             merge::merge_into(&mut merged, &record, first);
