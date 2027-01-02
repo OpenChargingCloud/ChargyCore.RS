@@ -12,9 +12,9 @@ use super::signature::Candidate;
 use super::{import, Import, MAX_EXPANSION};
 use crate::decimal::same_decimal;
 use crate::formats::signed_readings::{is_missing_or, is_signed_meter, states_phenomena, with_status};
-use crate::formats::{combine, reading_status, Verifier};
+use crate::formats::{combine, reading_status, Checked, Verifier};
 use crate::json::{json, stringify, JsonExt, Value};
-use crate::model::{SessionCryptoResult, SessionOrigin, SessionVerificationResult, VerificationResult};
+use crate::model::{CryptoResult, SessionCryptoResult, SessionOrigin, SessionVerificationResult, VerificationResult};
 use crate::session_checks::ocmf_supplementary_series;
 
 /// Checks the readings of a session.
@@ -152,10 +152,15 @@ impl Originals<'_> {
         if found.is_some_and(is_unchecked) {
             return Some((None, Some(unvalidated())));
         }
-        status(match found.map(|document| document.status) {
-            None | Some(VerificationResult::ValidSignature) => VerificationResult::InvalidMeasurement,
-            Some(status) => status,
-        }, found.map_or_else(unvalidated, Document::to_json))
+        let shown = found.map_or_else(unvalidated, Document::to_json);
+        if let Some(found) = found.filter(|document| document.status != VerificationResult::ValidSignature) {
+            return status(found.status, shown);
+        }
+        let mut register = series().filter(|series| series.get("obis") == measurement.get("obis")).peekable();
+        let shows_unit = shows_value
+            && (register.peek().is_none() || register.any(|series| series.get("unit") == measurement.get("unit")));
+        let valid = Checked::from(CryptoResult::new(VerificationResult::ValidSignature));
+        Some((Some(valid.compared(self.verifier.i18n, shows_unit, false).result.to_json()), Some(shown)))
     }
 }
 

@@ -442,11 +442,11 @@ fn update(document: &mut Value, data: &DataSet, verification: &Verification) {
     }
 }
 
-pub(crate) fn verify(_: &Verifier<'_>, session: &mut Value, origin: &mut SessionOrigin) -> SessionCryptoResult {
+pub(crate) fn verify(verifier: &Verifier<'_>, session: &mut Value, origin: &mut SessionOrigin) -> SessionCryptoResult {
     let mut documents = Vec::new();
     verify_readings(session, origin, |context| {
         let mut document = context.reading.get("edl40Document").filter(|d| d.is_object()).cloned().unwrap_or_else(|| json!({}));
-        let checked = verify_reading(context, &mut document);
+        let checked = verify_reading(verifier, context, &mut document);
         if context.reading.has("edl40Document") {
             documents.push((context.measurement_index, context.index, document));
         }
@@ -472,9 +472,10 @@ pub(crate) fn verify(_: &Verifier<'_>, session: &mut Value, origin: &mut Session
 
 /// Verifies the original data and whether they contain the reading. Whatever
 /// the record claims about its document is replaced.
-fn verify_reading(context: ReadingContext<'_>, document: &mut Value) -> Checked {
+fn verify_reading(verifier: &Verifier<'_>, context: ReadingContext<'_>, document: &mut Value) -> Checked {
     let ReadingContext { measurement, reading, .. } = context;
     let mut material = None;
+    let mut same_reading = false;
     let status = match (document.str_at("raw").filter(|raw| !raw.is_empty()), document.str_at("publicKey").map(without_spaces)) {
         (Some(raw), Some(key)) => match DataSet::decode(raw) {
             Err(_) => {
@@ -484,15 +485,12 @@ fn verify_reading(context: ReadingContext<'_>, document: &mut Value) -> Checked 
             Ok(data) => {
                 let verification = verify_data_set(&data, &key);
                 update(document, &data, &verification);
-                if verification.status == VerificationResult::ValidSignature && !is_signed(context, &data, &key) {
-                    VerificationResult::InvalidMeasurement
-                } else {
-                    if verification.status == VerificationResult::ValidSignature {
-                        material = Some(SignatureMaterial::new(data.variant.as_str(), ecdsa_profile(verification.curve.as_str()),
-                                                               &from_hex(&format!("04{key}")).unwrap_or_default(), &data.signed));
-                    }
-                    verification.status
+                if verification.status == VerificationResult::ValidSignature {
+                    same_reading = is_signed(context, &data, &key);
+                    material = Some(SignatureMaterial::new(data.variant.as_str(), ecdsa_profile(verification.curve.as_str()),
+                                                           &from_hex(&format!("04{key}")).unwrap_or_default(), &data.signed));
                 }
+                verification.status
             }
         },
         _ => {
@@ -518,19 +516,24 @@ fn verify_reading(context: ReadingContext<'_>, document: &mut Value) -> Checked 
         .with("scaler", text(measurement.get("scale")))
         .with("value", text(reading.get("value")));
     Checked { material, ..result.into() }.signed_by(document.str_at("serverId"), None)
+        .compared(verifier.i18n, has_signed_unit(measurement), same_reading)
 }
 
-/// Whether the reading and its description are those the meter signed.
+/// Whether the unit and scale shown are the signed ones. The value is in kWh,
+/// `unitEncoded` and `scale` describe the signed one.
+fn has_signed_unit(measurement: &Value) -> bool {
+    measurement.str_at("unit") == Some("kWh")
+        && measurement.bool_at("alreadyScaled") == Some(true)
+        && is_missing_or(measurement.get("unitEncoded"), WATT_HOURS)
+        && is_missing_or(measurement.get("scale"), SCALE)
+        && !states_phenomena(measurement)
+}
+
+/// Whether the other fields of the reading and its description are those the meter signed.
 fn is_signed(context: ReadingContext<'_>, data: &DataSet, key: &str) -> bool {
     let ReadingContext { measurement, reading, .. } = context;
     let meter = to_hex(&data.server_id);
     measurement.str_at("obis") == Some(OBIS)
-        && measurement.str_at("unit") == Some("kWh")
-        && measurement.bool_at("alreadyScaled") == Some(true)
-        // The value is in kWh. These two describe the signed one.
-        && is_missing_or(measurement.get("unitEncoded"), WATT_HOURS)
-        && is_missing_or(measurement.get("scale"), SCALE)
-        && !states_phenomena(measurement)
         && is_signed_meter(context.session, measurement, &meter)
         && measurement.get("serverId").is_none_or(|shown| shown == meter.as_str())
         && measurement.get("publicKey").is_none_or(|shown| shown.as_str().is_some_and(|shown| without_spaces(shown) == key))

@@ -426,6 +426,50 @@ fn pcdf() {
     without_a_document(&original, "each/pcdfDocument/raw", "each/pcdfDocument/validationStatus");
 }
 
+/// The error codes of the last reading.
+fn reason(record: &Record) -> Vec<&str> {
+    error_codes(&session(record)["measurements"][0].items("values").last().unwrap()["result"])
+}
+
+const UNIT: &str = "Verification_UnitDescriptorMismatch";
+const OTHER: &str = "Verification_SignatureMismatch";
+
+#[test]
+fn every_format_names_the_reason_of_a_changed_value() {
+    let originals = [ALFEN, BSM, CHARGE_POINT, EDL, EDL40, EMH, MENNEKES, OCMF, PCDF].map(exported);
+    for original in originals.into_iter().chain([exported(&gdf_record().to_string())]) {
+        let record = changed(&original, &[("last/value", Add(100.0))]);
+        assert_eq!(reason(&record), [OTHER], "{}", session(&record)["@context"]);
+    }
+}
+
+/// The signature of these documents is valid, but they sign another reading.
+/// The unit and the scale are named first, even beside a changed value.
+#[test]
+fn documents_name_the_reason_of_a_changed_reading() {
+    let [[phenomenon], _] = replaced_units();
+    for (format, text) in [("OCMF", OCMF), ("EDL40", EDL40), ("PCDF", PCDF)] {
+        let original = exported(text);
+        assert_eq!(reason(&opened(&original)), Vec::<&str>::new(), "{format}");
+        let is_kilo = original.pointer("/chargingSessions/0/measurements/0/unit") == Some(&"kWh".into());
+        let unit: Change = ("series/unit", Set(if is_kilo { "Wh" } else { "kWh" }.into()));
+        for (code, changes) in [
+            (UNIT, vec![unit.clone()]),
+            (UNIT, vec![("series/scale", Set(5.into()))]),
+            (UNIT, vec![phenomenon.clone()]),
+            (UNIT, vec![unit, ("last/value", Add(100.0))]),
+            (OTHER, vec![("last/timestamp", Set("2035-01-01T00:00:00Z".into()))]),
+            (OTHER, vec![("series/obis", Set("1-0:2.8.0*255".into()))]),
+            (OTHER, vec![("session/meterId", Set("00000000000000000000".into()))]),
+        ] {
+            let record = changed(&original, &changes);
+            let context = format!("{format}: {}", changes[0].0);
+            assert_eq!(statuses(&record).last(), Some(&Reading::InvalidMeasurement), "{context}");
+            assert_eq!(reason(&record), [code], "{context}");
+        }
+    }
+}
+
 /// Without the signed data nothing is verified, whatever the document claims.
 fn without_a_document(original: &Value, needed: &'static str, status: &'static str) {
     let record = changed(original, &[(needed, Remove)]);

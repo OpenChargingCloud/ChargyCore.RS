@@ -404,12 +404,12 @@ fn compare(verifier: &Verifier<'_>, context: ReadingContext<'_>, document: &Valu
     let data = &document["data"];
     let key = document.str_at("publicKeyHex").unwrap_or_default();
     let meter = verifier.devices.meter(measurement.str_at("energyMeterId").unwrap_or_default());
-    let same_reading = measurement.str_at("obis") == Some(PREFIX)
-        && measurement.get("unit") == data.get("readingUnit")
+    let same_unit = measurement.get("unit") == data.get("readingUnit")
         && measurement.bool_at("alreadyScaled") == Some(true)
-        && reading.get("timestamp") == data.get("stopTime")
         && is_missing_or(measurement.get("scale"), SCALE)
-        && !states_phenomena(measurement)
+        && !states_phenomena(measurement);
+    let same_reading = measurement.str_at("obis") == Some(PREFIX)
+        && reading.get("timestamp") == data.get("stopTime")
         && is_signed_meter(context.session, measurement, data.str_at("hardwareSerial").unwrap_or_default())
         && reading.str_at("statusMeter") == Some(STATUS)
         && same_decimal(reading.get("value"), data.get("readingValue"))
@@ -417,12 +417,8 @@ fn compare(verifier: &Verifier<'_>, context: ReadingContext<'_>, document: &Valu
             .all(|shown| public_key_hex(shown).is_ok_and(|shown| shown == key));
 
     let signed = document.str_at("validationStatus") == Some(VerificationResult::ValidSignature.as_str());
-    let status = match (signed, same_reading) {
-        (true, true) => VerificationResult::ValidSignature,
-        (true, false) => VerificationResult::InvalidMeasurement,
-        (false, _) => VerificationResult::InvalidSignature,
-    };
-    let material = (status == VerificationResult::ValidSignature).then(|| SignatureMaterial::new(
+    let status = if signed { VerificationResult::ValidSignature } else { VerificationResult::InvalidSignature };
+    let material = signed.then(|| SignatureMaterial::new(
         "PCDF", super::ecdsa_profile("secp256r1"), &from_hex(key).unwrap_or_default(),
         document.str_at("signedPayload").unwrap_or_default().as_bytes(),
     ));
@@ -430,7 +426,7 @@ fn compare(verifier: &Verifier<'_>, context: ReadingContext<'_>, document: &Valu
         .with("hashValue", document["hashValue"].clone())
         .with("publicKey", key)
         .with("signature", data["signature"].clone());
-    Checked { material, ..result.into() }.signed_by(data.str_at("hardwareSerial"), None)
+    Checked { material, ..result.into() }.signed_by(data.str_at("hardwareSerial"), None).compared(verifier.i18n, same_unit, same_reading)
 }
 
 pub(crate) fn details(d: &Details<'_>, context: ReadingContext<'_>) -> Result<Value> {
