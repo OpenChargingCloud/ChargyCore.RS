@@ -10,6 +10,7 @@ use crate::bytes::{from_base32, from_base64, from_hex, is_hex, to_base64, to_hex
 use crate::crypto::der::{encode_ec_public_key_info, encode_public_key_info, subject_public_key_info};
 use crate::crypto::{Composite, Curve, PublicKey, RawAlgorithm};
 use crate::error::{bail, Result};
+use crate::import::trim;
 use crate::json::{json, JsonExt, Value};
 use crate::live_link::decode_public_key;
 use crate::model::is_public_key_xy;
@@ -18,6 +19,11 @@ use crate::model::is_public_key_xy;
 pub(super) fn leading_hex(text: &str) -> Vec<u8> {
     let digits = text.bytes().take_while(u8::is_ascii_hexdigit).count() & !1;
     from_hex(&text[..digits]).unwrap_or_default()
+}
+
+/// The bytes of a hexadecimal text. Half a byte at the end is dropped.
+fn whole_bytes(hex: &str) -> Result<Vec<u8>> {
+    from_hex(&hex[..hex.len() & !1])
 }
 
 /// Whether the text has whole blocks of an encoding, the last one padded.
@@ -56,88 +62,127 @@ fn unwrapped(bytes: Vec<u8>, oid: &str, size: usize) -> Result<Vec<u8>> {
     }
 }
 
-pub(super) fn raw_key(algorithm: RawAlgorithm, key: &Value, encoding: Option<&str>) -> Result<Vec<u8>> {
-    let bytes = unwrapped(raw_bytes(key_text(key)?, encoding)?, algorithm.oid(), algorithm.public_key_size())?;
+/// Why a key verifies nothing.
+#[derive(Debug)]
+pub(super) enum Unusable {
+    /// No key at all, or an empty text.
+    Missing,
+    /// A text in no known encoding.
+    Unreadable(String),
+    /// Readable, but no key of the signature algorithm.
+    Invalid(String),
+}
+
+type Usable<T> = std::result::Result<T, Unusable>;
+
+/// Other errors than an unknown encoding are about the key.
+impl From<crate::Error> for Unusable {
+    fn from(error: crate::Error) -> Self {
+        Self::Invalid(error.to_string())
+    }
+}
+
+/// Whether a key is stated, but empty. Coordinates do not need a text beside them.
+fn is_missing(key: &Value) -> bool {
+    let text = key.as_str().or_else(|| if is_public_key_xy(key) { None } else { key.str_at("value") });
+    text.is_some_and(|text| trim(text).is_empty())
+}
+
+pub(super) fn raw_key(algorithm: RawAlgorithm, key: &Value, encoding: Option<&str>) -> Usable<Vec<u8>> {
+    let (_, bytes) = raw_key_bytes(key, encoding)?;
+    let bytes = unwrapped(bytes, algorithm.oid(), algorithm.public_key_size())?;
     if !algorithm.is_valid_public_key(&bytes) {
-        bail!("Public key is invalid for the selected signature algorithm.");
+        return Err(Unusable::Invalid("Public key is invalid for the selected signature algorithm.".into()));
     }
     Ok(bytes)
 }
 
-pub(super) fn composite_key(composite: Composite, key: &Value, encoding: Option<&str>) -> Result<Vec<u8>> {
-    let text = key_text(key)?;
-    let bytes = raw_bytes(text, encoding)?;
+pub(super) fn composite_key(composite: Composite, key: &Value, encoding: Option<&str>) -> Usable<Vec<u8>> {
+    let (text, bytes) = raw_key_bytes(key, encoding)?;
     let is_base64 = encoding.map_or(!is_hex(text), |encoding| encoding.eq_ignore_ascii_case("base64"));
     if is_base64 && to_base64(&bytes) != text {
-        bail!("Non-canonical composite public key encoding");
+        return Err(Unusable::Invalid("Non-canonical composite public key encoding".into()));
     }
     let bytes = unwrapped(bytes, composite.oid, composite.public_key_size())?;
     if !composite.is_valid_public_key(&bytes) {
-        bail!("Public key is invalid for the selected signature algorithm.");
+        return Err(Unusable::Invalid("Public key is invalid for the selected signature algorithm.".into()));
     }
     Ok(bytes)
 }
 
-fn key_text(key: &Value) -> Result<&str> {
-    key.as_str().ok_or_else(|| crate::Error::new("EdDSA and ML-DSA public keys must use a raw string encoding."))
+fn raw_key_bytes<'a>(key: &'a Value, encoding: Option<&str>) -> Usable<(&'a str, Vec<u8>)> {
+    if is_missing(key) {
+        return Err(Unusable::Missing);
+    }
+    let Some(text) = key.as_str() else {
+        return Err(Unusable::Invalid("EdDSA and ML-DSA public keys must use a raw string encoding.".into()));
+    };
+    match raw_bytes(text, encoding) {
+        Ok(bytes) if bytes.is_empty() => Err(Unusable::Unreadable("The public key is neither hexadecimal nor base64.".into())),
+        Ok(bytes) => Ok((text, bytes)),
+        Err(e) => Err(Unusable::Unreadable(e.to_string())),
+    }
 }
 
 /// Whether an encoded key, as SPKI or as a point, ends with these coordinates.
 fn shows_coordinates(value: Option<&Value>, coordinates: &str) -> bool {
     let Some(value) = value.filter(|value| !value.is_null()) else { return true };
     let Some(text) = value.as_str().map(|text| text.split_whitespace().collect::<String>()) else { return false };
-    text.is_empty()
+    value.as_str() == Some("")
         || is_hex(&text) && text.to_lowercase().ends_with(coordinates)
         || from_base32(&text).is_ok_and(|key| to_hex(&key).ends_with(coordinates))
         || to_hex(&from_base64(&text)).ends_with(coordinates)
 }
 
-pub(super) enum EllipticCurveKey {
-    /// The point, and how the document shows it.
-    Point(PublicKey, Value),
-    /// A text in no known encoding.
-    Unreadable,
-    Missing,
-}
-
 /// A key as DER SubjectPublicKeyInfo, or as an object with the coordinates.
-pub(super) fn elliptic_curve_key(algorithm: &str, curve: Curve, key: &Value, encoding: Option<&str>) -> Result<EllipticCurveKey> {
+/// Returns the point, and how the document shows it.
+pub(super) fn elliptic_curve_key(algorithm: &str, curve: Curve, key: &Value, encoding: Option<&str>)
+    -> Usable<(PublicKey, Value)>
+{
+    if is_missing(key) {
+        return Err(Unusable::Missing);
+    }
+    let invalid = |reason: String| Err(Unusable::Invalid(reason));
     let Some(text) = key.as_str() else {
-        return Ok(match (key.str_at("x"), key.str_at("y")) {
-            (Some(x), Some(y)) if is_public_key_xy(key) => {
-                let point = PublicKey::from_coordinates(curve, x, y)?;
-                // The coordinates verify the signature, but the value is what is shown.
-                if !shows_coordinates(key.get("value"), &format!("{x}{y}").to_lowercase()) {
-                    bail!("The public key value differs from its coordinates.");
-                }
-                EllipticCurveKey::Point(point.validated()?, key.clone())
-            }
-            _ => EllipticCurveKey::Missing,
-        });
+        let (Some(x), Some(y), true) = (key.str_at("x"), key.str_at("y"), is_public_key_xy(key)) else {
+            return invalid("The public key has no coordinates.".into());
+        };
+        let point = PublicKey::from_coordinates(curve, x, y)?;
+        // The coordinates verify the signature, but the value is what is shown.
+        if !shows_coordinates(key.get("value"), &format!("{x}{y}").to_lowercase()) {
+            return invalid("The public key value differs from its coordinates.".into());
+        }
+        return Ok((point.validated()?, key.clone()));
     };
     let encoding = encoding.unwrap_or_default();
+    let unreadable = || Unusable::Unreadable("The public key is in no known encoding.".into());
+    let base32 = || from_base32(text).map_err(|e| Unusable::Unreadable(e.to_string()));
     let (encoding, der) = match encoding.to_lowercase().as_str() {
-        "hex" => (encoding, leading_hex(text)),
-        "base32" => (encoding, from_base32(text)?),
+        "hex" if !is_hex(text) => return Err(unreadable()),
+        "hex" => (encoding, whole_bytes(text)?),
+        "base32" => (encoding, base32()?),
         "base64" => (encoding, from_base64(text)),
-        _ if is_hex(text) => ("hex", leading_hex(text)),
-        _ if is_padded(text, 8, &[2, 4, 5, 7], |b| matches!(b, b'A'..=b'Z' | b'2'..=b'7')) => ("base32", from_base32(text)?),
+        _ if is_hex(text) => ("hex", whole_bytes(text)?),
+        _ if is_padded(text, 8, &[2, 4, 5, 7], |b| matches!(b, b'A'..=b'Z' | b'2'..=b'7')) => ("base32", base32()?),
         _ if is_padded(text, 4, &[2, 3], |b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/')) => ("base64", from_base64(text)),
-        _ => return Ok(EllipticCurveKey::Unreadable),
+        _ => return Err(unreadable()),
     };
+    if der.is_empty() {
+        return Err(unreadable());
+    }
     let info = subject_public_key_info(&der)?;
     if info.algorithm_oid != "1.2.840.10045.2.1" {
-        bail!("Unexpected SPKI algorithm OID '{}' (expected id-ecPublicKey 1.2.840.10045.2.1).", info.algorithm_oid);
+        return invalid(format!("Unexpected SPKI algorithm OID '{}' (expected id-ecPublicKey 1.2.840.10045.2.1).", info.algorithm_oid));
     }
     let oid = info.parameter_oid.unwrap_or_default();
     if Curve::from_oid(&oid) != Some(curve) {
-        bail!("SPKI curve OID '{oid}' does not match the curve {} of the signature algorithm.", curve.as_str());
+        return invalid(format!("SPKI curve OID '{oid}' does not match the curve {} of the signature algorithm.", curve.as_str()));
     }
     let [4, coordinates @ ..] = info.public_key.as_slice() else {
-        bail!("Expected an uncompressed EC public key point (leading 0x04 byte).");
+        return invalid("Expected an uncompressed EC public key point (leading 0x04 byte).".into());
     };
     if coordinates.len() != 2 * curve.field_size() {
-        bail!("Invalid EC public key coordinate length ({} bytes).", coordinates.len());
+        return invalid(format!("Invalid EC public key coordinate length ({} bytes).", coordinates.len()));
     }
     let (x, y) = coordinates.split_at(curve.field_size());
     let shown = json!({
@@ -148,7 +193,7 @@ pub(super) fn elliptic_curve_key(algorithm: &str, curve: Curve, key: &Value, enc
         "x": to_hex(x),
         "y": to_hex(y),
     });
-    Ok(EllipticCurveKey::Point(PublicKey::from_bytes(curve, &info.public_key)?.validated()?, shown))
+    Ok((PublicKey::from_bytes(curve, &info.public_key)?.validated()?, shown))
 }
 
 /// The key of a meter in the forms that a comparison and a verification need.

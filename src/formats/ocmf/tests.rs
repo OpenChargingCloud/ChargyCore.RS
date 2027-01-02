@@ -446,23 +446,26 @@ fn malformed_keys_never_verify() {
         let session = statuses(&Chargy::new(["en"]).verify_record(record).unwrap().json)[0].to_string();
         (result(&parsed).0.to_string(), session)
     };
-    // Raw keys: any mistake is a wrong signature, for the reading and the session.
+    // Raw keys: what is wrong with the key is no wrong signature, for the reading and the session.
     let ed25519 = eddsa_public_key_for(CoseCurve::Ed25519, &[7; 32]).unwrap();
     let signature = to_hex(&eddsa_sign(CoseCurve::Ed25519, bytes, &[7; 32]).unwrap());
     let document = with_signature(&message, json!({ "SA": "EdDSA-Ed25519", "SD": signature }));
-    let (hex, invalid) = (to_hex(&ed25519), ("InvalidSignature".to_string(), "InvalidSignature".to_string()));
+    let (hex, twice) = (to_hex(&ed25519), |status: &str| (status.to_string(), status.to_string()));
     assert_eq!(of(&document, &hex, Some("hex")).0, "ValidSignature");
-    for (key, encoding) in [("abc", Some("hex")), (&hex[1..], Some("hex")), (&hex, Some("rot13")), ("01020304", Some("hex")), ("01020304", None),
-                            ("", Some("hex")), (&hex[2..], Some("hex")), (&format!("{hex}00"), Some("hex"))] {
-        assert_eq!(of(&document, key, encoding), invalid, "{key} {encoding:?}");
+    for (key, encoding) in [("abc", Some("hex")), (&hex[1..], Some("hex")), (&hex, Some("rot13"))] {
+        assert_eq!(of(&document, key, encoding), twice("UnknownPublicKeyFormat"), "{key} {encoding:?}");
     }
+    for (key, encoding) in [("01020304", Some("hex")), ("01020304", None), (&hex[2..], Some("hex")), (&format!("{hex}00"), Some("hex"))] {
+        assert_eq!(of(&document, key, encoding), twice("InvalidPublicKey"), "{key} {encoding:?}");
+    }
+    assert_eq!(of(&document, "", Some("hex")), twice("PublicKeyNotFound"));
     let truncated = with_signature(&message, json!({ "SA": "EdDSA-Ed25519", "SD": signature[2..] }));
-    assert_eq!(of(&truncated, &hex, Some("hex")), invalid);
+    assert_eq!(of(&truncated, &hex, Some("hex")), twice("InvalidSignature"));
     // An object with coordinates is no key of this algorithm.
     let mut read = document::read(&document).unwrap().remove(0);
     let coordinates = json!({ "algorithm": "secp256r1", "format": "XY", "encoding": "hex", "value": "", "x": "11", "y": "22" });
     signature::check(&I18n::new(["en"]), &mut read, Candidate { key: &coordinates, encoding: None });
-    assert_eq!(read.status, crate::model::VerificationResult::InvalidSignature);
+    assert_eq!(read.status, crate::model::VerificationResult::InvalidPublicKey);
 
     // Keys with a structure have to name the curve of the document.
     let document = sign(&message);
@@ -482,6 +485,80 @@ fn malformed_keys_never_verify() {
     assert_eq!(of(&document, "!!!not-a-valid-encoding!!!", None), ("UnknownPublicKeyFormat".into(), "UnknownPublicKeyFormat".into()));
 }
 
+/// "An unusable OCMF key" of `CompanionKeys.tests.ts`, for more algorithms.
+#[test]
+fn unusable_keys_are_named_as_such() {
+    use crate::model::VerificationResult::{self as Status, InvalidPublicKey, InvalidSignature, PublicKeyNotFound, UnknownPublicKeyFormat, ValidSignature};
+    const DECODING: &str = "Verification_PublicKeyDecodingFailed";
+    let message = two_readings();
+    let check = |document: &str, key: &Value, encoding: Option<&str>| {
+        let mut read = document::read(document).unwrap().remove(0);
+        signature::check(&I18n::new(["en"]), &mut read, Candidate { key, encoding });
+        (read.status, read.errors.iter().filter_map(|error| error.code.clone()).collect::<Vec<_>>().join(","))
+    };
+    let raw = |name: &str, signature: &[u8]| with_signature(&message, json!({ "SA": name, "SD": to_hex(signature) }));
+    let edwards = |curve, name: &str, size| {
+        let secret = vec![7; size];
+        (raw(name, &eddsa_sign(curve, message.as_bytes(), &secret).unwrap()), to_hex(&eddsa_public_key_for(curve, &secret).unwrap()))
+    };
+    let composite = |name: &str| {
+        let (signature, key) = sign_composite(name, message.as_bytes());
+        (raw(name, &signature), to_hex(&key))
+    };
+    let (ed25519, ed448) = (edwards(CoseCurve::Ed25519, "EdDSA-Ed25519", 32), edwards(CoseCurve::Ed448, "EdDSA-Ed448", 57));
+    for (document, valid) in [&(sign(&message), key()), &ed25519, &ed448, &composite("MLDSA44-Ed25519-SHA512")] {
+        for (key, encoding, status, code) in [
+            (valid.as_str(), Some("hex"), ValidSignature, ""),
+            ("aabb", Some("hex"), InvalidPublicKey, DECODING),
+            ("aabb", None, InvalidPublicKey, DECODING),
+            ("qrs=", Some("base64"), InvalidPublicKey, DECODING),
+            ("?!", Some("hex"), UnknownPublicKeyFormat, DECODING),
+            ("?!", Some("base64"), UnknownPublicKeyFormat, DECODING),
+            ("?!", None, UnknownPublicKeyFormat, DECODING),
+            (&format!("{valid}zz"), Some("hex"), UnknownPublicKeyFormat, DECODING),
+            ("a", Some("hex"), UnknownPublicKeyFormat, DECODING),
+            ("", Some("hex"), PublicKeyNotFound, ""),
+            ("  ", None, PublicKeyNotFound, ""),
+            ("\u{feff}", Some("hex"), PublicKeyNotFound, ""),
+            ("\u{85}", Some("hex"), UnknownPublicKeyFormat, DECODING),
+        ] {
+            assert_eq!(check(document, &key.into(), encoding), (status, code.to_string()), "{key:.20} {encoding:?} {document:.20}");
+        }
+        for (key, status, code) in [
+            (json!({ "value": valid }), InvalidPublicKey, DECODING),
+            (json!({ "algorithm": "secp256r1", "value": "aabb" }), InvalidPublicKey, DECODING),
+            (json!({ "algorithm": "secp256r1", "value": " " }), PublicKeyNotFound, ""),
+            (json!({}), InvalidPublicKey, DECODING),
+            (json!(5), InvalidPublicKey, DECODING),
+        ] {
+            assert_eq!(check(document, &key, Some("hex")), (status, code.to_string()), "{key}");
+        }
+    }
+    // Only a point is a key, also one of a small order. No signature is ever valid for it.
+    for ((document, _), size, name) in [(&ed25519, 32, "EdDSA-Ed25519"), (&ed448, 57, "EdDSA-Ed448")] {
+        let filled = |first: u8, rest: u8| { let mut key = vec![rest; size]; key[0] = first; json!(to_hex(&key)) };
+        let mut neutral = vec![0; 2 * size];
+        neutral[0] = 1;
+        for document in [document, &raw(name, &neutral)] {
+            for key in [filled(0, 0), filled(1, 0)] {
+                assert_eq!(check(document, &key, Some("hex")), (InvalidSignature, "Verification_SignatureMismatch".into()), "{name} {key}");
+            }
+            for key in [filled(2, 0), filled(255, 255)] {
+                assert_eq!(check(document, &key, Some("hex")), (InvalidPublicKey, DECODING.into()), "{name} {key}");
+            }
+        }
+    }
+    // The text beside the coordinates is shown, so it must be the same key.
+    let document = sign(&message);
+    let with = |value: &str| {
+        let key = key();
+        let (x, y) = key[key.len() - 128..].split_at(64);
+        json!({ "algorithm": "secp256r1", "encoding": "hex", "format": "XY", "value": value, "x": x, "y": y })
+    };
+    let status = |value: &str| -> Status { check(&document, &with(value), Some("hex")).0 };
+    assert_eq!([status(&key()), status(""), status(" "), status("aabb")], [ValidSignature, ValidSignature, InvalidPublicKey, InvalidPublicKey]);
+}
+
 /// RFC 4648, with padding.
 fn to_base32(bytes: &[u8]) -> String {
     bytes.chunks(5).map(|chunk| {
@@ -499,7 +576,7 @@ fn keys_in_base32() {
         let parsed = parse_with(&[&document], &[&text], encoding, Value::Null);
         assert_eq!(result(&parsed), ("ValidSignature", "-"), "{encoding:?}");
     }
-    assert_eq!(result(&parse_with(&[&document], &[&text], Some("hex"), Value::Null)).0, "InvalidPublicKey");
+    assert_eq!(result(&parse_with(&[&document], &[&text], Some("hex"), Value::Null)).0, "UnknownPublicKeyFormat");
 }
 
 #[test]
@@ -533,7 +610,7 @@ fn half_of_a_composite_is_not_enough() {
             assert_eq!(status(name, changed, &key), "InvalidSignature", "{name}");
         }
         for changed in [&key[1..], &key[lattice_key..], &key[..lattice_key]] {
-            assert_eq!(status(name, &signature, changed), "InvalidSignature", "{name}");
+            assert_eq!(status(name, &signature, changed), "InvalidPublicKey", "{name}");
         }
         for at in [0, lattice, signature.len() - 1] {
             let mut changed = signature.clone();
@@ -664,7 +741,7 @@ fn signatures_as_the_details_show_them() {
     let broken = details_with(json!({ "SA": "EdDSA-Ed25519", "SD": "deadbeef" }), "01020304");
     assert_eq!(broken["expectedSignature"]["kind"], "plain");
     assert!(broken["expectedSignature"].get("r").is_none());
-    assert_eq!(broken["signatureCheck"], json!({ "valid": false, "text": "Invalid signature" }));
+    assert_eq!(broken["signatureCheck"], json!({ "valid": false, "text": "Invalid public key" }));
     for name in ["ML-DSA-65", "MLDSA65-Ed25519-SHA512"] {
         let found = shown(json!({ "SA": name, "SD": "deadbeef" }), "01020304");
         assert_eq!(found["kind"], "plain", "{name}");

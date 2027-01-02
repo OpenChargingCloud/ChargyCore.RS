@@ -58,7 +58,7 @@ impl Scopes {
     }
 }
 
-/// `trim` of JavaScript, which also removes byte order marks.
+/// `trim` of JavaScript, which also removes byte order marks, but not U+0085.
 pub(crate) fn trim(text: &str) -> &str {
-    text.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+    text.trim_matches(|c: char| c.is_whitespace() && c != '\u{85}' || c == '\u{feff}')
 }

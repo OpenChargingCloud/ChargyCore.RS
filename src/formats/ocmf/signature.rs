@@ -7,7 +7,7 @@
 //! The signature of a single OCMF document.
 
 use super::document::Document;
-use super::keys::{composite_key, elliptic_curve_key, leading_hex, raw_key, EllipticCurveKey};
+use super::keys::{composite_key, elliptic_curve_key, leading_hex, raw_key, Unusable};
 use crate::bytes::{from_base64, sha256, sha384, sha512, to_base64, to_hex};
 use crate::crypto::{Composite, Curve, PublicKey, RawAlgorithm, Signature};
 use crate::error::{bail, Result};
@@ -132,7 +132,7 @@ pub(super) struct Candidate<'a> {
 /// Verifies a document with one key. Overwrites the status, the errors and the
 /// key of the document.
 pub(super) fn check(i18n: &I18n, document: &mut Document, Candidate { key, encoding }: Candidate<'_>) {
-    use VerificationResult::{InvalidPublicKey, UnknownPublicKeyFormat, UnknownSignatureFormat};
+    use VerificationResult::{InvalidPublicKey, PublicKeyNotFound, UnknownPublicKeyFormat, UnknownSignatureFormat};
     document.public_key = None;
     document.public_key_encoding = encoding.map(Into::into);
     document.errors.clear();
@@ -146,21 +146,12 @@ pub(super) fn check(i18n: &I18n, document: &mut Document, Candidate { key, encod
         Some(Algorithm::Ecdsa { name, curve: None, .. }) =>
             return fail(document, UnknownSignatureFormat, unsupported, format!("Unsupported ECC curve '{name}'!")),
         Some(Algorithm::Ecdsa { name, curve: Some(curve), .. }) => {
-            document.public_key = Some(key.clone());
-            match elliptic_curve_key(name, curve, key, encoding) {
-                Err(e) => return fail(document, InvalidPublicKey, "Verification_PublicKeyDecodingFailed", e.to_string()),
-                Ok(EllipticCurveKey::Unreadable) => {
-                    document.status = UnknownPublicKeyFormat;
-                    return;
-                }
-                Ok(EllipticCurveKey::Missing) => Err(crate::Error::new("Missing public key!")),
-                Ok(EllipticCurveKey::Point(point, shown)) => {
-                    document.public_key = Some(shown);
-                    verify_ecdsa(document, &point)
-                }
-            }
+            elliptic_curve_key(name, curve, key, encoding).map(|(point, shown)| {
+                document.public_key = Some(shown);
+                verify_ecdsa(document, &point)
+            })
         }
-        Some(Algorithm::Raw(algorithm)) => raw_key(algorithm, key, encoding).and_then(|key| {
+        Some(Algorithm::Raw(algorithm)) => raw_key(algorithm, key, encoding).map(|key| {
             let signature = raw_signature(document)?;
             if signature.len() != algorithm.signature_size() {
                 bail!("\"signature\" expected Uint8Array of length {}, got length={}", algorithm.signature_size(), signature.len());
@@ -168,11 +159,21 @@ pub(super) fn check(i18n: &I18n, document: &mut Document, Candidate { key, encod
             Ok(algorithm.verify(document.raw_payload.as_bytes(), signature, &key))
         }),
         Some(Algorithm::Composite(composite)) => composite_key(composite, key, encoding)
-            .and_then(|key| composite.verify(document.raw_payload.as_bytes(), raw_signature(document)?, &key)),
+            .map(|key| composite.verify(document.raw_payload.as_bytes(), raw_signature(document)?, &key)),
     };
-    if valid.is_ok() && document.public_key.is_none() {
+    if document.public_key.is_none() {
         document.public_key = Some(key.clone());
     }
+    // A key that cannot be used says nothing about the signature.
+    let valid = match valid {
+        Ok(valid) => valid,
+        Err(Unusable::Missing) => {
+            document.status = PublicKeyNotFound;
+            return;
+        }
+        Err(Unusable::Unreadable(reason)) => return fail(document, UnknownPublicKeyFormat, "Verification_PublicKeyDecodingFailed", reason),
+        Err(Unusable::Invalid(reason)) => return fail(document, InvalidPublicKey, "Verification_PublicKeyDecodingFailed", reason),
+    };
     match valid {
         Ok(true) => document.status = VerificationResult::ValidSignature,
         Ok(false) => {
