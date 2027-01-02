@@ -175,7 +175,7 @@ fn too_many_combinations_need_the_name_of_the_document() {
 #[test]
 fn only_the_key_of_a_pcdf_document_is_compared() {
     let [_, b, c, d] = meters();
-    let text = fixture_text("PCDF/pcdf-valid-session-01.pcdf");
+    let text = fixture_text("pcdf/pcdf-valid-session-01.pcdf");
     let point = text.split("(PK:").nth(1).unwrap().split(')').next().unwrap();
     let own = |name: &str| InputFile::new(name, format!("3059301306072a8648ce3d020106082a8648ce3d030107034200{point}"));
     let document = InputFile::new("a.pcdf", text.clone());
